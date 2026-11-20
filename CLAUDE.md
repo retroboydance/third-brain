@@ -54,6 +54,7 @@ uv run python scripts/checks/<name>.py    # theory checks (s1_shell … s6_forge
 uv run python scripts/viz/watch_planner.py --planner cem --scenario wall   # watch a planner (GIF)
 uv run python scripts/viz/view_episodes.py            # watch the environment / data (GIF + coverage)
 uv run python scripts/bench_data.py                   # data generation speed
+uv run python scripts/viz/inspect_encoder.py experiments/<run>   # plots for a trained run
 ```
 
 ## JAX conventions
@@ -90,4 +91,4 @@ uv run python scripts/bench_data.py                   # data generation speed
 - **M0 done** (2026-11-20): `uv run pytest` passes (41 tests); theory checks §1–§6 in `scripts/checks/` agree with the formulas (8 seeds); `losses/sigreg.py` implemented and verified against a brute-force reference. Corrections and new results are in `docs/theory-notes.md` (§0, §2, §5, §6).
 - **Open before M4:** P3's variance drift with correlated inputs (theory-notes §5, decisions.md).
 - **M1 done** (2026-11-20), pending one GPU timing: stage-1 env + data generation (`env/`, `data/`), 63 tests pass. `scripts/viz/view_episodes.py` shows episodes and coverage; `scripts/bench_data.py` times generation (10k episodes: 23 s on CPU; GPU target "seconds", run on the owner's laptop).
-- **Next:** M2 (encoder + SIGReg + one-step predictor on stage 1; linear probes).
+- **M2 in progress** (2026-11-20): encoder, residual MLP predictor, `train.py` (tyro), ridge probes, Gaussianity eval, `scripts/viz/inspect_encoder.py`; 74 tests. First CPU run (`experiments/2026-11-20-m2-cpu-check`) does not meet M2: linear R² 0.86/0.91 (5-NN 0.999), SIGReg 21 at N = 2048, and latent distance plateaus beyond ≈ 0.15 (theory-notes §10). Full GPU run and a decision on how to proceed are pending.

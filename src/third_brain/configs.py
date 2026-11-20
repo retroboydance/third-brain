@@ -1,0 +1,56 @@
+"""Run configurations: frozen dataclasses exposed on the command line with tyro.
+
+    uv run python -m third_brain.train --help
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import pathlib
+
+
+@dataclasses.dataclass(frozen=True)
+class ModelConfig:
+    latent_dim: int = 64  # D
+    channels: tuple[int, ...] = (32, 64, 128, 128)
+    pred_hidden: int = 256
+    pred_depth: int = 2
+    pred_residual: bool = True  # ẑ = z + MLP([z, a])
+
+
+@dataclasses.dataclass(frozen=True)
+class LossConfig:
+    lam: float = 0.05  # SIGReg weight λ in (1 − λ)·L_pred + λ·SIGReg
+    num_slices: int = 256  # SIGReg directions M
+    stop_grad_target: bool = False  # ablation; LeJEPA uses no stop-gradient
+
+
+@dataclasses.dataclass(frozen=True)
+class DataConfig:
+    stage: int = 1
+    batch_episodes: int = 32  # B episodes per step, generated fresh on the fly
+    seq_len: int = 16  # T steps per training episode (one-step prediction needs only pairs)
+    eval_seed: int = 12345  # held-out eval set (data/eval_set.py)
+    eval_episodes: int = 64
+
+
+@dataclasses.dataclass(frozen=True)
+class OptimConfig:
+    lr: float = 5e-4  # LeJEPA's AdamW starting point
+    weight_decay: float = 5e-4  # LeJEPA: 5e-4 for ResNets (conv nets)
+    warmup_steps: int = 200
+    steps: int = 3000
+    grad_clip: float = 1.0
+
+
+@dataclasses.dataclass(frozen=True)
+class TrainConfig:
+    name: str = "m2-stage1"
+    seed: int = 0
+    model: ModelConfig = ModelConfig()
+    loss: LossConfig = LossConfig()
+    data: DataConfig = DataConfig()
+    optim: OptimConfig = OptimConfig()
+    log_every: int = 50
+    eval_every: int = 500
+    out_root: pathlib.Path = pathlib.Path("experiments")

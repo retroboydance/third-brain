@@ -6,6 +6,8 @@ Newest first within each section. Each entry has the decision and the reason.
 
 | Decision | Reason |
 |---|---|
+| Residual one-step predictor ẑ = z + MLP([z, a]) by default | Plain MLP was worse than copying z_t after 100 steps (0.125 vs 0.060); with residual it beats copying by 7× (M2 run) |
+| **Open (M2 → M3):** latent distance plateaus beyond ≈ 0.15 arena units; linear position R² sits near its 3/π ceiling | theory-notes §10, experiments/2026-11-20-m2-cpu-check. Decide how to proceed before M3 (owner) |
 | CUDA JAX as a default dependency group (`gpu`, `[tool.uv] default-groups`), replacing the `cuda` extra | With an extra, plain `uv sync`/`uv run` silently re-sync to CPU-only JAX ("CUDA-enabled jaxlib is not installed"). Non-GPU machines: `uv sync --no-group gpu` |
 | Data policy: reflecting OU (ρ = 0.9, σ = 0.6, p_iid = 0.1) | Plain OU pins the agent to edges in 48% of frames; reflecting OU explores 2× more than i.i.d. per episode with uniform coverage (environment-spec.md) |
 | `EnvParams` is a plain frozen dataclass (jit-static), `EnvState`/`GroundTruth` are `flax.struct` pytrees | Params decide shapes and the draw list, so they must be static; state must flow through scan/vmap |

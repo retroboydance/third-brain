@@ -140,3 +140,22 @@ In arbitrarily varying channels, a channel is *symmetrizable* when the adversary
 ## §9 Adversarial vs compound nuisance [analogy]
 
 Nature doesn't adapt to the model, so the nuisance is closer to a **compound channel** (a fixed but unknown law) than to an AVC. Under a compound model, symmetrizability-style zero-capacity results mostly disappear. The look-alike setting is the one place where the "imitating adversary" picture is built in by design.
+
+## §10 Gaussian latents vs linear readout of a uniform variable [established, derived here]
+
+*Found in M2 (experiments/2026-11-20-m2-cpu-check).* In stage 1 the agent position x is ≈ uniform. A linear probe reads x along some direction w; SIGReg wants the projection s = w·z to be N(0, 1). How well can a Gaussian s track a uniform x?
+
+*Intuition.* The best a Gaussian can do is to be a monotone re-labelling of x: s = g(x) = Φ⁻¹(F(x)), which stretches the uniform's flat ends into Gaussian tails. The stretching is the unavoidable loss.
+
+1. Write U = F(x) ~ Uniform(0, 1) and Z = Φ⁻¹(U) ~ N(0, 1), so U = Φ(Z). Correlation is unchanged by the affine map x ↦ U.
+2. Cov(U, Z) = E[Φ(Z) Z]. Stein's lemma, E[h(Z) Z] = E[h′(Z)] for Z ~ N(0, 1), gives E[φ(Z)] = ∫ φ(t)² dt = 1/(2√π).
+3. Var U = 1/12, Var Z = 1, so corr(U, Z) = (1/(2√π)) / √(1/12) = √(3/π).
+4. No Gaussian s can do better: the comonotone coupling maximises correlation for fixed marginals.
+
+**Linear R² ≤ 3/π ≈ 0.955** per uniformly distributed variable, if that projection is exactly Gaussian. Check: 2M samples give corr² = 0.95489 (3/π = 0.95493).
+
+An earlier version of this argument assumed s = ρ x̃ + independent Gaussian noise, giving excess kurtosis −1.2 ρ⁴ (−0.97 at R² = 0.9) and suggesting a hard conflict. That was too strong: the regression residual is only *uncorrelated* with x, not independent, and the monotone g beats it.
+
+**Consequences.** M2's "R² > 0.9" target is achievable but within 0.055 of a hard ceiling, and needs a very specific nonlinear shape along one direction. A nonlinear probe has no such ceiling (5-NN: R² = 0.999 in the M2 run). For later stages, variables with Gaussian-like distributions are not limited this way; bounded, uniform-ish ones (positions in a box) are.
+
+**Related, for planning (M3) [measured, not derived].** In the same run, latent distance ‖z(p) − z(q)‖² rises with physical distance only until the agent discs stop overlapping (≈ 0.1–0.2), then plateaus near 2D (two independent N(0, I) samples) and even falls. Images of non-overlapping discs are equally different, a one-step loss (moves ≤ 0.05) teaches no long-range geometry, and SIGReg spreads such frames out like independent samples. A goal cost ‖ẑ − z_goal‖² then only "sees" the goal from nearby. [open: does multi-step prediction (K > 1), a lower λ, or a different cost fix this?]

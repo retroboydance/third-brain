@@ -1,0 +1,38 @@
+{
+  "args": {
+    "stage": 1,
+    "seed": 0,
+    "n_show": 16,
+    "n_coverage": 1000,
+    "scale": 3,
+    "fps": 15,
+    "overlay": false,
+    "out_root": "experiments"
+  },
+  "params": {
+    "stage": 1,
+    "image_size": 64,
+    "r_agent": 0.05,
+    "v_max": 1.0,
+    "dt": 0.05,
+    "episode_len": 100,
+    "walls": [],
+    "goal_radius": 0.08,
+    "edge_px": 0.5,
+    "background": [
+      0.1,
+      0.1,
+      0.12
+    ],
+    "wall_colour": [
+      0.55,
+      0.55,
+      0.58
+    ],
+    "agent_colour": [
+      0.98,
+      0.76,
+      0.2
+    ]
+  }
+}
