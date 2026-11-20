@@ -1,0 +1,84 @@
+# third-brain
+
+A research sandbox for **SIGReg (LeJEPA-style) world models that plan in latent space**.
+
+The central question: *do latent transitions that preserve the N(0, I) distribution enforced by SIGReg — while still forgetting selectively — make long-horizon rollouts and planning more stable?*
+
+The model lives in a small custom 2D environment ("key and door") with a known ground-truth state, controllable nuisance, and controllable memory demands.
+
+## Read first
+
+| Doc | What it is |
+|---|---|
+| `docs/research-plan.md` | Question, hypotheses, milestones, success criteria |
+| `docs/environment-spec.md` | The environment: state, dynamics, stages, nuisance/memory knobs, API |
+| `docs/architecture.md` | Encoder, SIGReg, predictor variants, planner, probes, metrics |
+| `docs/theory-notes.md` | The maths, each claim tagged by status, with a numerical check |
+| `docs/decisions.md` | Decision log — check before changing stack, layout or conventions |
+| `docs/references.md` | Papers and books |
+
+## Stack
+
+- Python 3.12, managed with **uv** (`pyproject.toml`, `src/` layout, package `third_brain`)
+- **JAX** (`jax[cuda12]` on GPU), **Flax NNX**, **Optax**, **Orbax**
+- Support: `numpy`, `matplotlib`, `tyro` (CLI configs), `pytest`
+- Do not add dependencies without asking. Record new ones in `docs/decisions.md`.
+- Flax NNX and Orbax APIs have changed across versions: check the installed version's docs before writing NNX/Orbax code, don't rely on memory.
+
+## Layout (planned)
+
+```
+src/third_brain/
+  env/          # pure-JAX environment: state.py, dynamics.py, render.py, stages.py
+  data/         # vmapped/scanned trajectory generation, random policies
+  models/       # encoder.py, predictors/ (mlp, lru, selective, invariant)
+  losses/       # sigreg.py, prediction.py
+  planning/     # cem.py, mppi.py
+  probes/       # linear/ridge probes on latents vs ground truth
+  train.py
+  configs.py    # frozen dataclasses, exposed via tyro
+scripts/        # one-off runs, visualisation, theory checks (scripts/checks/)
+tests/
+experiments/    # one folder per run (see below); not committed if large
+docs/
+```
+
+## Commands
+
+```bash
+uv sync                                   # install
+uv run pytest                             # tests
+uv run python -m third_brain.train --help # training CLI (tyro)
+uv run python scripts/checks/<name>.py    # theory checks
+```
+
+## JAX conventions
+
+- **Pure functions.** Env state and data are pytrees (`flax.struct.dataclass`). No Python side effects inside jitted code.
+- **PRNG discipline.** Keys are explicit, passed as the first argument, split before use, never reused.
+- **Static shapes.** No Python `if` on traced values: use `jnp.where` / `lax.cond`. Rollouts use `lax.scan`; batches use `vmap`, not Python loops.
+- **Shape comments** on non-trivial arrays: `# (B, T, D)`.
+- float32 throughout; no x64 unless a theory check needs it.
+- NNX: models are `nnx.Module`; training steps use `nnx.jit` and `nnx.value_and_grad`; optimiser is `nnx.Optimizer` over an Optax transform; checkpoints save `nnx.state(model)` with Orbax.
+- Every new module gets a shape/determinism test.
+
+## Research conventions
+
+- **Ground-truth state is for evaluation only.** It feeds probes and metrics, never a training loss. This is self-supervised learning.
+- **Every theoretical claim** in `docs/theory-notes.md` has: a statement, a derivation or source, a status tag (`established` / `conjecture` / `analogy` / `open`), and, where possible, a numerical check in `scripts/checks/`.
+- **Check analogies against the equations.** If an intuition doesn't survive a small simulation, say so plainly.
+- **Experiments:** each run writes to `experiments/YYYY-MM-DD-<name>/` containing `config.json`, `metrics.jsonl`, plots, and a short `README.md` that records the hypothesis tested and the conclusion. Seeded, never overwritten.
+- Log decisions (with the reason) in `docs/decisions.md`.
+
+## Working with me
+
+- I'm self-taught in ML, strong in code (R, Python, PyTorch, JAX, SQL) and use statistics daily. I'm building up proofs and derivations.
+- When introducing maths: give the intuition, the equation, and a short numerical check. Walk derivations step by step. Never "it can be shown".
+- Be candid when an idea doesn't hold up.
+- **I write the planner** (`planning/cem.py`, `planning/mppi.py`). Claude: provide stubs with docstrings (interface, shapes), a spec, and tests; don't implement the planning algorithms.
+- Hardware: RTX 4070 Laptop, 8 GB VRAM. Run with `XLA_PYTHON_CLIENT_PREALLOCATE=false`; keep batch sizes within 8 GB.
+
+## Status
+
+- **Stage 0:** done. Docs written; all Stage 0 decisions confirmed in `docs/decisions.md` (2026-11-20); git initialised.
+- **Next:** M0 (repo setup + theory checks), then M1 (environment stage 1).

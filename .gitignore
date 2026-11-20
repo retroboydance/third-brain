@@ -1,0 +1,23 @@
+# Python / uv
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+
+# Experiments: keep each run's small text records, ignore heavy artefacts
+experiments/*/checkpoints/
+experiments/*/**/*.npz
+experiments/*/**/*.npy
+experiments/*/**/*.mp4
+experiments/*/**/*.gif
+
+# Checkpoints anywhere (Orbax)
+checkpoints/
+*.ckpt
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store

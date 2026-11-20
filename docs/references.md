@@ -1,0 +1,34 @@
+# References
+
+Verify details (venue, year, equations) against the source before citing in a write-up.
+
+## Core
+- Balestriero & LeCun (2025). *LeJEPA: Provable and Scalable Self-Supervised Learning Without the Heuristics.* arXiv:2511.08544. Code: github.com/rbalestr-lab/lejepa. SIGReg, why the isotropic Gaussian.
+- Chen & Boche (2026). *Robust Joint Message and State Communication Under Arbitrarily Varying Jamming.* IEEE Trans. Inf. Theory 72(10). Symmetrizability, average vs maximal error.
+
+## JEPA world models and latent planning
+- Assran et al. (2025). *V-JEPA 2.* Action-conditioned JEPA, planning with CEM.
+- Zhou et al. (2024). *DINO-WM.* Planning with pretrained visual features; PointMaze, Push-T, Wall environments.
+- Sobal et al. (2025). Planning with latent dynamics models from reward-free offline data (JEPA-style, two-rooms navigation).
+
+## Recurrences with rotation and decay
+- Orvieto et al. (2023). *Resurrecting Recurrent Neural Networks for Long Sequences* (LRU).
+- Gu & Dao (2023). *Mamba: Linear-Time Sequence Modeling with Selective State Spaces.*
+- Arjovsky, Shah & Bengio (2016). *Unitary Evolution Recurrent Neural Networks.*
+
+## Gaussian-invariant Markov kernels
+- Cotter, Roberts, Stuart & White (2013). *MCMC Methods for Functions* (pCN).
+- Ho, Jain & Abbeel (2020). *Denoising Diffusion Probabilistic Models* (variance-preserving forward process).
+
+## Arbitrarily varying channels
+- Csiszár & Narayan (1991). *Capacity of the Gaussian Arbitrarily Varying Channel.*
+- Hughes & Narayan. *The Capacity of a Vector Gaussian Arbitrarily Varying Channel* (double water-filling).
+
+## Group structure in representations
+- Higgins et al. (2018). *Towards a Definition of Disentangled Representations.*
+
+## Learning resources
+- MacKay. *Information Theory, Inference, and Learning Algorithms* (free online).
+- Cover & Thomas. *Elements of Information Theory.*
+- Deisenroth, Faisal & Ong. *Mathematics for Machine Learning* (free online).
+- MiniGrid (Farama Foundation): reference for gridworld memory tasks.

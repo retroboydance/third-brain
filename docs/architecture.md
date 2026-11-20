@@ -1,0 +1,64 @@
+# Model architecture
+
+An action-conditioned JEPA world model trained with SIGReg, plus a latent planner and evaluation probes.
+
+## Why there are two latent variables
+
+A single frame doesn't show velocity, a hidden ball, or a key that has disappeared. So:
+
+- **Observation latent** `z_t = f_θ(o_t)` — per-frame encoder output. **SIGReg applies here.**
+- **Belief state** `b_t = g(b_{t-1}, z_t, a_{t-1})` — a recurrent state that has to carry memory.
+- **Prediction** `ẑ_{t+1} = h(b_t, a_t)`.
+
+The research question is about the **belief transition** g, and whether it keeps `b` distributed as N(0, I).
+
+## Encoder f_θ
+
+Small CNN: 4 conv layers (stride 2, channels 32→64→128→128), flatten, linear → `D` (default **D = 64**). No normalisation layer on the output; SIGReg sets the scale.
+
+## SIGReg
+
+For a batch of embeddings Z ∈ ℝ^{N×D} (flatten batch and time):
+
+1. Sample M random unit directions u₁..u_M (resampled every step; default M = 256).
+2. Project: s_m = Z u_m ∈ ℝ^N.
+3. Compute a 1D goodness-of-fit statistic of each s_m against N(0, 1). LeJEPA uses the **Epps–Pulley** statistic, which compares empirical and Gaussian characteristic functions over a grid of frequencies.
+4. Average over directions.
+
+**Before implementing:** read the LeJEPA paper's SIGReg section and its reference code for the exact statistic, frequency grid and weighting, and note any differences in `decisions.md`. Test: Gaussian samples give a small value; uniform, low-rank or collapsed samples give a large one.
+
+## Losses
+
+- **Prediction:** `L_pred = mean_k ‖ẑ_{t+k} − z_{t+k}‖²` over open-loop rollouts of k = 1..K steps. LeJEPA uses no stop-gradient or EMA teacher because SIGReg prevents collapse. Default: no stop-gradient; ablate it.
+- **Total:** `L = L_pred + λ · L_SIG`. Check the paper's exact weighting convention; λ is the main hyperparameter.
+
+## Belief-transition variants
+
+| | Variant | Update | Preserves N(0, I)? |
+|---|---|---|---|
+| P0 | MLP | `b' = MLP([b, z, a])` | No guarantee |
+| P1 | LRU-style | diagonal complex recurrence, eigenvalues `exp(−exp(ν) + iθ)`, input scaled by `√(1−\|λ\|²)` | Variance-normalised, not exact |
+| P2 | Selective (Mamba-like) | decay depends on (z, a) | No |
+| P3 | **Invariant** | `b' = √(1−β) · R(a) · b + √β · W z`, with R(a) = exp(S(a) − S(a)ᵀ) and W orthogonal | Exact if b, z independent N(0, I) (theory §4) |
+| P3-sel | Invariant, selective | β = β(z, a) per dimension | Not exact; measure drift |
+
+In P3 the **new observation plays the role of the noise**: under SIGReg, z ~ N(0, I), so injecting `√β · W z` instead of `√β · ε` keeps the variance at 1. Caveat: b and z are correlated in time, so exactness only holds approximately (theory §5). Measuring how approximate is part of H1.
+
+Prediction head h: an MLP for all variants, so only the recurrence differs.
+
+## Planner
+
+- **CEM** over action sequences of horizon H: sample, roll out in latent space, score, refit a Gaussian over actions, repeat.
+- **Cost:** `‖ẑ_H − z_goal‖²` plus a small sum over intermediate steps; `z_goal = f_θ(goal image)`.
+- MPPI as an alternative. Execute the first action(s), replan (MPC).
+
+## Probes (evaluation only)
+
+Ridge-regression or logistic probes from `z_t` and `b_t` to each ground-truth variable, trained after training on frozen latents. Report:
+- R² or accuracy per variable
+- **Memory curves:** key-colour accuracy vs steps since cue; hidden-ball position R² vs steps occluded
+- **Nuisance leakage:** distractor-position R² (lower is better)
+
+## Metrics vs horizon
+
+For k up to 100 steps of open-loop rollout: prediction error, SIGReg statistic on predicted latents, histogram of ‖ẑ‖/√D (should concentrate near 1, theory §1), and planning success.
