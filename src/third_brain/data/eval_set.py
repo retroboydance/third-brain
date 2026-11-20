@@ -1,0 +1,64 @@
+"""A fixed, seeded, held-out evaluation set, cached on disk.
+
+    obs, actions, gt = load_or_make_eval_set(params, policy, seed=12345, n=256)
+
+Cached as experiments/eval-sets/stage<k>-seed<seed>-n<n>-T<T>.npz (compressed;
+ignored by git) with a JSON sidecar holding the parameters. If the parameters
+recorded there don't match the ones asked for, it refuses rather than silently
+returning a different set.
+
+Seeds: training uses its own seed stream; keep eval seeds disjoint (the default
+12345 is reserved for evaluation).
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import json
+import pathlib
+from typing import Any
+
+import jax
+import numpy as np
+
+from third_brain.data.rollout import rollout_batch
+from third_brain.env import EnvParams, GroundTruth
+
+ROOT = pathlib.Path(__file__).resolve().parents[3]
+EVAL_DIR = ROOT / "experiments" / "eval-sets"
+
+
+def _describe(params: EnvParams, policy: Any, seed: int, n: int, T: int) -> dict:
+    policy_desc = {"type": type(policy).__name__, **dataclasses.asdict(policy)}
+    return {"params": dataclasses.asdict(params), "policy": policy_desc, "seed": seed, "n": n, "T": T}
+
+
+def eval_set_path(params: EnvParams, seed: int, n: int, T: int, root: pathlib.Path = EVAL_DIR) -> pathlib.Path:
+    return root / f"stage{params.stage}-seed{seed}-n{n}-T{T}.npz"
+
+
+def make_eval_set(params: EnvParams, policy: Any, seed: int, n: int, T: int | None = None):
+    T = params.episode_len if T is None else T
+    obs, actions, gt = rollout_batch(jax.random.key(seed), params, policy, T, n)
+    return np.asarray(obs), np.asarray(actions), jax.tree.map(np.asarray, gt)
+
+
+def load_or_make_eval_set(params: EnvParams, policy: Any, seed: int = 12345, n: int = 256, T: int | None = None,
+                          root: pathlib.Path = EVAL_DIR):
+    T = params.episode_len if T is None else T
+    path = eval_set_path(params, seed, n, T, root)
+    meta = _describe(params, policy, seed, n, T)
+    meta_json = json.loads(json.dumps(meta))  # normalise tuples → lists for comparison
+    if path.exists():
+        saved = json.loads(path.with_suffix(".json").read_text())
+        if saved != meta_json:
+            raise ValueError(f"{path} was made with different parameters; delete it or change the seed.")
+        f = np.load(path)
+        gt = GroundTruth(**{k[3:]: f[k] for k in f.files if k.startswith("gt_")})
+        return f["obs"], f["actions"], gt
+    obs, actions, gt = make_eval_set(params, policy, seed, n, T)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    gt_arrays = {f"gt_{f.name}": getattr(gt, f.name) for f in dataclasses.fields(gt)}
+    np.savez_compressed(path, obs=obs, actions=actions, **gt_arrays)
+    path.with_suffix(".json").write_text(json.dumps(meta_json, indent=2))
+    return obs, actions, gt

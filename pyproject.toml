@@ -14,12 +14,14 @@ dependencies = [
     "tyro>=1.0",
 ]
 
-[project.optional-dependencies]
-# GPU: `uv sync --extra cuda`. Without it you get CPU-only JAX.
-cuda = ["jax[cuda12]>=0.12.1"]
-
 [dependency-groups]
 dev = ["pytest>=9.2"]
+# CUDA JAX, installed by default so plain `uv sync` / `uv run` keep the GPU build.
+# On a machine without an NVIDIA GPU: `uv sync --no-group gpu` (JAX falls back to CPU either way).
+gpu = ["jax[cuda12]>=0.12.1"]
+
+[tool.uv]
+default-groups = ["dev", "gpu"]
 
 [build-system]
 requires = ["hatchling"]

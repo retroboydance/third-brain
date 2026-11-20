@@ -1367,6 +1367,7 @@ wheels = [
 name = "third-brain"
 version = "0.1.0"
 source = { editable = "." }
+default-groups = ["dev", "gpu"]
 dependencies = [
     { name = "flax" },
     { name = "jax" },
@@ -1377,31 +1378,28 @@ dependencies = [
     { name = "tyro" },
 ]
 
-[package.optional-dependencies]
-cuda = [
-    { name = "jax", extra = ["cuda12"] },
-]
-
 [package.dev-dependencies]
 dev = [
     { name = "pytest" },
+]
+gpu = [
+    { name = "jax", extra = ["cuda12"] },
 ]
 
 [package.metadata]
 requires-dist = [
     { name = "flax", specifier = ">=0.12.12" },
     { name = "jax", specifier = ">=0.12.1" },
-    { name = "jax", extras = ["cuda12"], marker = "extra == 'cuda'", specifier = ">=0.12.1" },
     { name = "matplotlib", specifier = ">=3.11" },
     { name = "numpy", specifier = ">=2.5" },
     { name = "optax", specifier = ">=0.2.9" },
     { name = "orbax-checkpoint", specifier = ">=0.12.12" },
     { name = "tyro", specifier = ">=1.0" },
 ]
-provides-extras = ["cuda"]
 
 [package.metadata.requires-dev]
 dev = [{ name = "pytest", specifier = ">=9.2" }]
+gpu = [{ name = "jax", extras = ["cuda12"], specifier = ">=0.12.1" }]
 
 [[package]]
 name = "treescope"

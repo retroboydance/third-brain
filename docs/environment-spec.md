@@ -40,6 +40,18 @@ Each stage adds one thing, so failures can be attributed.
 
 For evaluation and probes only, never for training losses.
 
+## Implementation notes (M1)
+
+- Code: `src/third_brain/env/` (`state.py`, `dynamics.py`, `render.py`, `stages.py`, `core.py`) and `src/third_brain/data/`.
+- **Coordinates:** y points up; image row 0 is the top. `plt.imshow(frame, extent=(0, 1, 0, 1))` lines up with plotted positions.
+- **Defaults (stage 1):** r_agent = 0.05 (≈ 3.2 px), v_max · dt = 0.05 per step (crossing the arena takes ≥ 18 steps), T = 100.
+- **Soft edges:** coverage = sigmoid(−signed distance / s), s = 0.5 px, so sub-pixel moves change the image. The rendered disc's area is πr² + π³s²/3 (a Sommerfeld expansion), 8% above πr² at these settings; tested.
+- **Walls** (collision and rendering) are already implemented generically; stage 1 has none. A wall in a test params checks "never inside a wall" and sliding.
+- **Ground truth** has every field for every stage; absent objects are zeros / False / −1, so all stages share one shape.
+- **`success`** = agent within `goal_radius` (0.08) of a goal sampled at reset. `goal_observation(state, params)` renders the goal image for planning (M3).
+- **Memory:** one episode = 1.24 MB of frames, so 10k episodes = 12.4 GB. `data.generate` yields chunks (default 1000 = 1.24 GB).
+- **Eval set:** `load_or_make_eval_set(params, policy, seed=12345, n=256)` caches to `experiments/eval-sets/` with a JSON sidecar, and refuses if the parameters differ.
+
 ## API
 
 ```python
@@ -60,7 +72,9 @@ def render(state, params) -> jax.Array   # (64, 64, 3) uint8
 ## Data collection
 
 - `rollout(key, params, policy, T) -> (obs (T+1,64,64,3), actions (T,2), gt)` using `lax.scan`; `vmap` over N episodes.
-- Default policy: **temporally correlated random actions** (Ornstein–Uhlenbeck process on actions, clipped). This covers the arena better than i.i.d. noise. Mix in i.i.d. actions with probability `p_iid`.
+- Default policy: **temporally correlated random actions** (Ornstein–Uhlenbeck process on actions, clipped), **reflecting at the arena edges**. Mix in i.i.d. actions with probability `p_iid`.
+  - *Measured (M1, 1000 episodes, T = 100):* plain OU does explore more per episode than i.i.d. (21% vs 14% of a 10×10 grid), but its sustained pushes pin the agent to an edge in **48%** of frames. Reflecting OU (flip the outward component of the OU state at an edge) covers **29%** per episode with 8% of frames at the edge and near-uniform visits (KL to uniform 0.04, same as i.i.d.). `scripts/viz/view_episodes.py`; test `test_reflecting_ou_explores_more_without_pinning_to_edges`.
+  - Stage 2's interior walls will need the same reflection, or the agent will pin itself against them.
 - Generate on the fly from a seed; cache a fixed held-out evaluation set (seeded) under `experiments/eval-sets/`.
 
 ## Required tests

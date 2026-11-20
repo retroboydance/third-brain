@@ -6,6 +6,10 @@ Newest first within each section. Each entry has the decision and the reason.
 
 | Decision | Reason |
 |---|---|
+| CUDA JAX as a default dependency group (`gpu`, `[tool.uv] default-groups`), replacing the `cuda` extra | With an extra, plain `uv sync`/`uv run` silently re-sync to CPU-only JAX ("CUDA-enabled jaxlib is not installed"). Non-GPU machines: `uv sync --no-group gpu` |
+| Data policy: reflecting OU (ρ = 0.9, σ = 0.6, p_iid = 0.1) | Plain OU pins the agent to edges in 48% of frames; reflecting OU explores 2× more than i.i.d. per episode with uniform coverage (environment-spec.md) |
+| `EnvParams` is a plain frozen dataclass (jit-static), `EnvState`/`GroundTruth` are `flax.struct` pytrees | Params decide shapes and the draw list, so they must be static; state must flow through scan/vmap |
+| Ground truth has all stages' fields from stage 1, with placeholders | One shape for every stage keeps probes and logging stage-agnostic |
 | SIGReg = reference-library Epps–Pulley: t ∈ [0, 3], 17 points, trapezoid with symmetric doubling, w(t) = φ(t) = e^{−t²/2}, statistic × N; M = 256 directions, fresh each step | Matches github.com/rbalestr-lab/lejepa (c293d29). The paper's pseudocode uses [−5, 5] with 17 points (coarser); null mean 1.059 vs 1.052, otherwise immaterial. Paper suggests 1024 slices at D = 512; 256 at D = 64 keeps the same slices-per-dimension ratio order |
 | Loss weighting (proposed, confirm at M2): `(1 − λ)·L_pred + λ·SIGReg`, λ = 0.05 | Paper's pseudocode form and recommended λ. The paper's Eq. 9 writes L_pred + λ·SIGReg instead; the two differ only by rescaling λ and the learning rate |
 | Drift metrics add axis-aligned Epps–Pulley (per coordinate, top PCA directions) next to SIGReg | SIGReg is blind to i.i.d. non-Gaussian coordinates at D = 64 (theory-notes §0); a SIGReg-only H1 metric could miss real drift |

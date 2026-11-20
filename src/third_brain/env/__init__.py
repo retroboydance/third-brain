@@ -1,0 +1,22 @@
+"""Key-and-door environment (pure JAX). See docs/environment-spec.md."""
+
+from third_brain.env.core import goal_observation, reset, sample_free_position, step
+from third_brain.env.render import render, render_float, to_model_input
+from third_brain.env.stages import make_params, stage1
+from third_brain.env.state import EnvParams, EnvState, GroundTruth, ground_truth
+
+__all__ = [
+    "EnvParams",
+    "EnvState",
+    "GroundTruth",
+    "goal_observation",
+    "ground_truth",
+    "make_params",
+    "render",
+    "render_float",
+    "reset",
+    "sample_free_position",
+    "stage1",
+    "step",
+    "to_model_input",
+]

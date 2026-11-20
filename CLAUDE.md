@@ -47,11 +47,13 @@ docs/
 ## Commands
 
 ```bash
-uv sync --extra cuda                      # install, GPU (plain `uv sync` = CPU-only JAX)
+uv sync                                   # install (CUDA JAX by default; no NVIDIA GPU: --no-group gpu)
 uv run pytest                             # tests
 uv run python -m third_brain.train --help # training CLI (tyro)
 uv run python scripts/checks/<name>.py    # theory checks (s1_shell … s6_forgetting), figures -> docs/figures/checks/
 uv run python scripts/viz/watch_planner.py --planner cem --scenario wall   # watch a planner (GIF)
+uv run python scripts/viz/view_episodes.py            # watch the environment / data (GIF + coverage)
+uv run python scripts/bench_data.py                   # data generation speed
 ```
 
 ## JAX conventions
@@ -87,4 +89,5 @@ uv run python scripts/viz/watch_planner.py --planner cem --scenario wall   # wat
 - **Planner written early** (2026-11-20): `planning/` + 23 tests on a toy latent dynamics; `scripts/viz/watch_planner.py` animates a planning episode. `pyproject.toml` + `uv.lock` in place (Python 3.12, JAX 0.12.1, Flax 0.12.12); GPU install not yet tried on the owner's machine.
 - **M0 done** (2026-11-20): `uv run pytest` passes (41 tests); theory checks §1–§6 in `scripts/checks/` agree with the formulas (8 seeds); `losses/sigreg.py` implemented and verified against a brute-force reference. Corrections and new results are in `docs/theory-notes.md` (§0, §2, §5, §6).
 - **Open before M4:** P3's variance drift with correlated inputs (theory-notes §5, decisions.md).
-- **Next:** M1 (environment stage 1 + data generation + visualisation).
+- **M1 done** (2026-11-20), pending one GPU timing: stage-1 env + data generation (`env/`, `data/`), 63 tests pass. `scripts/viz/view_episodes.py` shows episodes and coverage; `scripts/bench_data.py` times generation (10k episodes: 23 s on CPU; GPU target "seconds", run on the owner's laptop).
+- **Next:** M2 (encoder + SIGReg + one-step predictor on stage 1; linear probes).

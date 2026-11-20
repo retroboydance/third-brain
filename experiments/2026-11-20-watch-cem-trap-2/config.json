@@ -1,0 +1,30 @@
+{
+  "args": {
+    "planner": "cem",
+    "scenario": "trap",
+    "seed": 0,
+    "steps": 60,
+    "horizon": 50,
+    "n_samples": 128,
+    "n_iters": 5,
+    "detail_steps": 3,
+    "max_lines": 128,
+    "fps": 8,
+    "out_root": "experiments"
+  },
+  "planner_cfg": {
+    "horizon": 50,
+    "action_dim": 2,
+    "n_samples": 128,
+    "n_elites": 16,
+    "n_iters": 5,
+    "init_std": 0.5,
+    "min_std": 0.05,
+    "momentum": 0.1,
+    "action_low": -1.0,
+    "action_high": 1.0,
+    "noise_corr": 0.8,
+    "include_mean": true,
+    "record": true
+  }
+}
