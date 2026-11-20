@@ -1,0 +1,12 @@
+{"mode": "latent", "H": 4, "success": 0.4296875, "median_steps": 4.0, "efficiency": 0.993006993006993, "final_dist": 0.34902116656303406, "seconds": 4.237199552000675}
+{"mode": "probe", "H": 4, "success": 1.0, "median_steps": 7.0, "efficiency": 1.0, "final_dist": 0.008734405040740967, "seconds": 2.7981927079999878}
+{"mode": "true", "H": 4, "success": 1.0, "median_steps": 7.0, "efficiency": 1.0, "final_dist": 0.0033030505292117596, "seconds": 1.0988799480001035}
+{"mode": "latent", "H": 8, "success": 0.578125, "median_steps": 5.0, "efficiency": 0.9772361647361649, "final_dist": 0.2693512439727783, "seconds": 4.2725193920014135}
+{"mode": "probe", "H": 8, "success": 1.0, "median_steps": 7.0, "efficiency": 0.9920980711996337, "final_dist": 0.011173591949045658, "seconds": 4.320192390001466}
+{"mode": "true", "H": 8, "success": 1.0, "median_steps": 7.0, "efficiency": 0.9895439846611721, "final_dist": 0.008277222514152527, "seconds": 1.1381423610000638}
+{"mode": "latent", "H": 16, "success": 0.984375, "median_steps": 9.0, "efficiency": 0.8229698986874445, "final_dist": 0.028768785297870636, "seconds": 7.065705865999917}
+{"mode": "probe", "H": 16, "success": 1.0, "median_steps": 8.0, "efficiency": 0.907695364531302, "final_dist": 0.021562576293945312, "seconds": 7.410641460999614}
+{"mode": "true", "H": 16, "success": 1.0, "median_steps": 8.0, "efficiency": 0.9235601529546842, "final_dist": 0.020229153335094452, "seconds": 1.3023209929997392}
+{"mode": "latent", "H": 32, "success": 1.0, "median_steps": 12.5, "efficiency": 0.6372980382042077, "final_dist": 0.03908264636993408, "seconds": 13.235253836999618}
+{"mode": "probe", "H": 32, "success": 1.0, "median_steps": 11.0, "efficiency": 0.7215707113207355, "final_dist": 0.04112842679023743, "seconds": 13.880649483002344}
+{"mode": "true", "H": 32, "success": 1.0, "median_steps": 10.0, "efficiency": 0.7745437294782423, "final_dist": 0.03717256337404251, "seconds": 1.6535443879984086}

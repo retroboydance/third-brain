@@ -1,0 +1,19 @@
+{
+  "run": "experiments/2026-11-20-sweep-K-D/2026-11-20-lam0.01-K8-D64-s0",
+  "horizons": [
+    4,
+    8,
+    16,
+    32
+  ],
+  "episodes": 128,
+  "chunk": 32,
+  "episode_len": 60,
+  "n_samples": 256,
+  "n_elites": 32,
+  "n_iters": 5,
+  "seed": 1,
+  "distance_plot_horizon": 16,
+  "out_root": "experiments",
+  "model_run": "experiments/2026-11-20-sweep-K-D/2026-11-20-lam0.01-K8-D64-s0"
+}
