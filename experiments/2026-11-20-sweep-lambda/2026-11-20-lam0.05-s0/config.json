@@ -1,0 +1,38 @@
+{
+  "name": "lam0.05-s0",
+  "seed": 0,
+  "model": {
+    "latent_dim": 64,
+    "channels": [
+      32,
+      64,
+      128,
+      128
+    ],
+    "pred_hidden": 256,
+    "pred_depth": 2,
+    "pred_residual": true
+  },
+  "loss": {
+    "lam": 0.05,
+    "num_slices": 256,
+    "stop_grad_target": false
+  },
+  "data": {
+    "stage": 1,
+    "batch_episodes": 32,
+    "seq_len": 16,
+    "eval_seed": 12345,
+    "eval_episodes": 64
+  },
+  "optim": {
+    "lr": 0.0005,
+    "weight_decay": 0.0005,
+    "warmup_steps": 200,
+    "steps": 3000,
+    "grad_clip": 1.0
+  },
+  "log_every": 50,
+  "eval_every": 1000,
+  "out_root": "experiments/2026-11-20-sweep-lambda"
+}

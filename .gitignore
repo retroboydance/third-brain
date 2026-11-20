@@ -7,8 +7,8 @@ __pycache__/
 .ruff_cache/
 
 # Experiments: keep each run's small text records, ignore heavy artefacts
-experiments/*/checkpoints/
-experiments/*/checkpoint/
+experiments/**/checkpoints/
+experiments/**/checkpoint/
 experiments/*/**/*.npz
 experiments/*/**/*.npy
 experiments/*/**/*.mp4

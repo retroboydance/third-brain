@@ -56,6 +56,7 @@ uv run python scripts/viz/view_episodes.py            # watch the environment / 
 uv run python scripts/bench_data.py                   # data generation speed
 uv run python scripts/viz/inspect_encoder.py experiments/<run>   # plots for a trained run
 uv run python scripts/sweep_lambda.py                 # λ sweep: Gaussianity vs readout vs geometry
+uv run python scripts/sweep.py                        # grid sweep λ × K × D (default K ∈ {1,4,8} × D ∈ {8,64})
 ```
 
 ## JAX conventions
@@ -92,4 +93,4 @@ uv run python scripts/sweep_lambda.py                 # λ sweep: Gaussianity vs
 - **M0 done** (2026-11-20): `uv run pytest` passes (41 tests); theory checks §1–§6 in `scripts/checks/` agree with the formulas (8 seeds); `losses/sigreg.py` implemented and verified against a brute-force reference. Corrections and new results are in `docs/theory-notes.md` (§0, §2, §5, §6).
 - **Open before M4:** P3's variance drift with correlated inputs (theory-notes §5, decisions.md).
 - **M1 done** (2026-11-20), pending one GPU timing: stage-1 env + data generation (`env/`, `data/`), 63 tests pass. `scripts/viz/view_episodes.py` shows episodes and coverage; `scripts/bench_data.py` times generation (10k episodes: 23 s on CPU; GPU target "seconds", run on the owner's laptop).
-- **M2 in progress** (2026-11-20): encoder, residual MLP predictor, `train.py` (tyro), ridge probes, Gaussianity eval, `scripts/viz/inspect_encoder.py`; 74 tests. First CPU run (`experiments/2026-11-20-m2-cpu-check`) does not meet M2: linear R² 0.86/0.91 (5-NN 0.999), SIGReg 21 at N = 2048, and latent distance plateaus beyond ≈ 0.15 (theory-notes §10). Full GPU run (`experiments/2026-11-20-m2-stage1`): more Gaussian (SIGReg 7.5) but linear R² ≈ 0 and latent distance flat beyond ≈ 0.12, though 5-NN R² = 0.999. λ sweep (`scripts/sweep_lambda.py`) next, then multi-step prediction (K > 1).
+- **M2 in progress** (2026-11-20): encoder, residual MLP predictor, `train.py` (tyro), ridge probes, Gaussianity eval, `scripts/viz/inspect_encoder.py`; 74 tests. First CPU run (`experiments/2026-11-20-m2-cpu-check`) does not meet M2: linear R² 0.86/0.91 (5-NN 0.999), SIGReg 21 at N = 2048, and latent distance plateaus beyond ≈ 0.15 (theory-notes §10). Full GPU run (`experiments/2026-11-20-m2-stage1`): more Gaussian (SIGReg 7.5) but linear R² ≈ 0 and latent distance flat beyond ≈ 0.12, though 5-NN R² = 0.999. λ sweep done (`experiments/2026-11-20-sweep-lambda`): linear readout breaks between λ = 0.01 and 0.03; geometry poor at every λ. Working λ = 0.01. K-step loss (`loss.pred_horizon`) and `scripts/sweep.py` added; K × D grid next (research-plan.md, Queue).

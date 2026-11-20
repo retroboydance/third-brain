@@ -20,7 +20,8 @@ class ModelConfig:
 
 @dataclasses.dataclass(frozen=True)
 class LossConfig:
-    lam: float = 0.05  # SIGReg weight λ in (1 − λ)·L_pred + λ·SIGReg
+    lam: float = 0.01  # SIGReg weight λ in (1 − λ)·L_pred + λ·SIGReg. Stage-1 working value (λ sweep; LeJEPA uses 0.05)
+    pred_horizon: int = 1  # K: open-loop prediction steps in the loss (≤ data.seq_len)
     num_slices: int = 256  # SIGReg directions M
     stop_grad_target: bool = False  # ablation; LeJEPA uses no stop-gradient
 

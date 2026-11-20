@@ -31,7 +31,7 @@ from flax import nnx
 from third_brain.configs import TrainConfig
 from third_brain.data import OUPolicy, load_or_make_eval_set, rollout_batch
 from third_brain.env import make_params
-from third_brain.losses import SIGRegConfig, prediction_loss, sigreg, total_loss
+from third_brain.losses import SIGRegConfig, multistep_loss, sigreg, total_loss
 from third_brain.models import Encoder, MLPPredictor, encode_uint8
 from third_brain.probes import evaluate
 
@@ -57,7 +57,9 @@ def make_train_step(cfg: TrainConfig, env_params, policy):
     """Returns step(model, optimizer, key) -> metrics. Config, env params and policy are
     closed over (static), so the step compiles once."""
     sig_cfg = SIGRegConfig(num_slices=cfg.loss.num_slices)
-    B, T, D = cfg.data.batch_episodes, cfg.data.seq_len, cfg.model.latent_dim
+    B, T, D, K = cfg.data.batch_episodes, cfg.data.seq_len, cfg.model.latent_dim, cfg.loss.pred_horizon
+    if not 1 <= K <= T:
+        raise ValueError(f"loss.pred_horizon must be in [1, data.seq_len = {T}], got {K}")
 
     @nnx.jit
     def step(model: WorldModel, optimizer: nnx.Optimizer, key: jax.Array):
@@ -67,16 +69,17 @@ def make_train_step(cfg: TrainConfig, env_params, policy):
 
         def loss_fn(model):
             z = encode_uint8(model.encoder, obs)  # (B, T+1, D)
-            z_pred = model.predictor(z[:, :-1], actions)  # (B, T, D)
-            l_pred = prediction_loss(z_pred, z[:, 1:], cfg.loss.stop_grad_target)
+            l_pred, per_k = multistep_loss(model.predictor, z, actions, K, cfg.loss.stop_grad_target)
             l_sig = sigreg(k_sig, z.reshape(-1, D), sig_cfg)
-            return total_loss(l_pred, l_sig, cfg.loss.lam), (l_pred, l_sig, z)
+            return total_loss(l_pred, l_sig, cfg.loss.lam), (l_pred, per_k, l_sig, z)
 
-        (loss, (l_pred, l_sig, z)), grads = nnx.value_and_grad(loss_fn, has_aux=True)(model)
+        (loss, (l_pred, per_k, l_sig, z)), grads = nnx.value_and_grad(loss_fn, has_aux=True)(model)
         optimizer.update(model, grads)
         return {
             "loss": loss,
             "pred": l_pred,
+            "pred_k1": per_k[0],
+            "pred_kK": per_k[-1],
             "sigreg": l_sig,
             "z_norm": jnp.mean(jnp.linalg.norm(z, axis=-1)) / jnp.sqrt(D),
             "grad_norm": optax.tree.norm(grads),

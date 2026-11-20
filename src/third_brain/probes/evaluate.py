@@ -12,6 +12,8 @@ Probes (fit on the first half of the eval episodes, scored on the second half):
 Prediction:
   pred_mse      mean ‖ẑ_{t+1} − z_{t+1}‖² / D
   copy_mse      mean ‖z_t − z_{t+1}‖² / D  (baseline "nothing moves"; the predictor should beat it)
+  rollout_mse   list, k = 1..16: open-loop k-step error mean ‖ẑ_{t+k} − z_{t+k}‖² / D
+  rollout_copy  list, k = 1..16: copy baseline mean ‖z_t − z_{t+k}‖² / D
 
 Gaussianity of z (theory-notes §0–§1):
   sigreg        SIGReg on 2048 random eval latents; Gaussian null mean ≈ 1.05
@@ -33,7 +35,7 @@ import jax.numpy as jnp
 import numpy as np
 from flax import nnx
 
-from third_brain.losses import epps_pulley, null_mean, sigreg
+from third_brain.losses import epps_pulley, multistep_predictions, null_mean, sigreg
 from third_brain.models import encode_uint8
 from third_brain.probes.geometry import latent_geometry
 from third_brain.probes.linear import probe_r2, r2_score
@@ -49,6 +51,14 @@ def _predict(predictor, z, a):
     return predictor(z, a)
 
 
+ROLLOUT_K = 16
+
+
+@nnx.jit
+def _rollout(predictor, z, a):
+    return multistep_predictions(predictor, z, a, ROLLOUT_K)
+
+
 def encode_all(encoder, obs: np.ndarray, chunk: int = 512) -> np.ndarray:
     """obs (E, T+1, 64, 64, 3) uint8 -> z (E, T+1, D) as numpy, in chunks of frames."""
     E, T1 = obs.shape[:2]
@@ -61,6 +71,22 @@ def encode_all(encoder, obs: np.ndarray, chunk: int = 512) -> np.ndarray:
             block = np.concatenate([block, np.zeros((pad, *block.shape[1:]), block.dtype)])
         out.append(np.asarray(_encode(encoder, jnp.asarray(block)))[: chunk - pad])
     return np.concatenate(out).reshape(E, T1, -1)
+
+
+def rollout_errors(predictor, z: np.ndarray, actions: np.ndarray) -> dict[str, list[float]]:
+    """Open-loop error vs horizon on the eval set, from every start (in chunks of episodes)."""
+    T = actions.shape[1]
+    if T < ROLLOUT_K:
+        return {"rollout_mse": [], "rollout_copy": []}
+    sq_pred, sq_copy, n = np.zeros(ROLLOUT_K), np.zeros(ROLLOUT_K), 0
+    for i in range(0, len(z), 16):
+        zz, aa = jnp.asarray(z[i : i + 16]), jnp.asarray(actions[i : i + 16])
+        preds, targets = _rollout(predictor, zz, aa)  # (b, S, K, D)
+        starts = np.asarray(zz[:, : preds.shape[1]])[:, :, None]  # (b, S, 1, D)
+        sq_pred += np.asarray(jnp.mean((preds - targets) ** 2, axis=(0, 1, 3))) * len(zz)
+        sq_copy += np.mean((starts - np.asarray(targets)) ** 2, axis=(0, 1, 3)) * len(zz)
+        n += len(zz)
+    return {"rollout_mse": (sq_pred / n).tolist(), "rollout_copy": (sq_copy / n).tolist()}
 
 
 def gaussianity(z: np.ndarray, key: jax.Array, n: int = 2048) -> dict[str, float]:
@@ -118,6 +144,7 @@ def evaluate(encoder, predictor, obs: np.ndarray, actions: np.ndarray, gt: Any, 
         "knn_r2": float(knn.mean()),
         "pred_mse": float(np.mean((z_pred - z[:, 1:]) ** 2)),
         "copy_mse": float(np.mean((z[:, :-1] - z[:, 1:]) ** 2)),
+        **rollout_errors(predictor, z, actions),
         "latent_dim": D,
     }
     out.update(gaussianity(z, key))
