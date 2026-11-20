@@ -163,13 +163,15 @@ def main(cfg: TrainConfig) -> pathlib.Path:
     log = (out / "metrics.jsonl").open("w")
 
     def run_eval(i):
-        ev = evaluate(model.encoder, model.predictor, eval_obs, eval_actions, eval_gt, jax.random.fold_in(key, 10**6 + i))
+        ev = evaluate(model.encoder, model.predictor, eval_obs, eval_actions, eval_gt, jax.random.fold_in(key, 10**6 + i),
+                      env_params)
         log.write(json.dumps({"step": i, "split": "eval", **ev}) + "\n")
         log.flush()
         print(f"  eval @ {i}: pos R² ({ev['pos_r2_x']:.3f}, {ev['pos_r2_y']:.3f})  vel R² single {ev['vel_r2_single']:.2f} "
               f"pair {ev['vel_r2_pair']:.2f}  SIGReg {ev['sigreg']:.2f} (null {ev['sigreg_null']:.2f})  "
               f"axis EP {ev['axis_ep']:.2f}  eig [{ev['eig_min']:.2f}, {ev['eig_max']:.2f}]  "
-              f"pred/copy mse {ev['pred_mse']:.4f}/{ev['copy_mse']:.4f}")
+              f"pred/copy mse {ev['pred_mse']:.4f}/{ev['copy_mse']:.4f}  kNN R² {ev['knn_r2']:.3f}  "
+              f"geometry: rank corr {ev['geo_rank_corr']:.2f}, range90 {ev['geo_range90']:.2f}")
         return ev
 
     run_eval(0)
@@ -203,7 +205,10 @@ def main(cfg: TrainConfig) -> pathlib.Path:
         f"Position R² = ({ev['pos_r2_x']:.3f}, {ev['pos_r2_y']:.3f}); velocity R² from one frame "
         f"{ev['vel_r2_single']:.2f}, from two frames {ev['vel_r2_pair']:.2f}. SIGReg {ev['sigreg']:.2f} "
         f"(Gaussian null {ev['sigreg_null']:.2f}), axis EP {ev['axis_ep']:.2f}, covariance eigenvalues "
-        f"[{ev['eig_min']:.2f}, {ev['eig_max']:.2f}], ‖z‖/√D = {ev['norm_mean']:.3f} ± {ev['norm_std']:.3f}.\n\n"
+        f"[{ev['eig_min']:.2f}, {ev['eig_max']:.2f}], ‖z‖/√D = {ev['norm_mean']:.3f} ± {ev['norm_std']:.3f}. "
+        f"5-NN position R² {ev['knn_r2']:.3f}. Geometry: rank correlation of latent vs physical distance "
+        f"{ev['geo_rank_corr']:.2f}, latent distance reaches 90% of its plateau at {ev['geo_range90']:.2f} "
+        "(a linear encoder: ≈ 0.63; a hash-like one: ≈ 0.08).\n\n"
         "Note: stage-1 frames have 2 degrees of freedom, so z lies on a 2-D surface in ℝ^D. 'Gaussian' can only "
         "mean that 1-D projections and the covariance look like N(0, I), not the full distribution.\n\n"
         f"**Conclusion:** {'M2 criteria met.' if passed else 'M2 criteria NOT all met; see table.'}\n"

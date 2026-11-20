@@ -6,6 +6,8 @@ Probes (fit on the first half of the eval episodes, scored on the second half):
   pos_r2        agent (x, y) from z_t                       M2 target: > 0.9
   vel_r2_single agent velocity from z_t alone               should be ≈ 0: one frame has no velocity
   vel_r2_pair   agent velocity from [z_{t−1}, z_t]          should be high: two frames do
+  knn_r2        agent (x, y) from z_t by 5-nearest-neighbours: is the information there at all,
+                linearly or not? (3000 train / 2000 test frames)
 
 Prediction:
   pred_mse      mean ‖ẑ_{t+1} − z_{t+1}‖² / D
@@ -17,6 +19,9 @@ Gaussianity of z (theory-notes §0–§1):
   norm_mean, norm_std   of ‖z‖/√D; N(0, I) gives 1 and ≈ 1/√(2D) = 0.088 at D = 64
   eig_min, eig_max      covariance eigenvalues; N(0, I) gives ≈ 1 ± sampling noise
   mean_norm     ‖mean z‖ (should be ≈ 0)
+
+Geometry (probes/geometry.py; needs env params):
+  geo_rank_corr, geo_range90, geo_curve_*   does latent distance track physical distance?
 """
 
 from __future__ import annotations
@@ -30,7 +35,8 @@ from flax import nnx
 
 from third_brain.losses import epps_pulley, null_mean, sigreg
 from third_brain.models import encode_uint8
-from third_brain.probes.linear import probe_r2
+from third_brain.probes.geometry import latent_geometry
+from third_brain.probes.linear import probe_r2, r2_score
 
 
 @nnx.jit
@@ -77,7 +83,18 @@ def gaussianity(z: np.ndarray, key: jax.Array, n: int = 2048) -> dict[str, float
     }
 
 
-def evaluate(encoder, predictor, obs: np.ndarray, actions: np.ndarray, gt: Any, key: jax.Array) -> dict[str, Any]:
+def knn_r2(X_train, Y_train, X_test, Y_test, k: int = 5, n_train: int = 3000, n_test: int = 2000, seed: int = 0):
+    rng = np.random.default_rng(seed)
+    itr = rng.choice(len(X_train), min(n_train, len(X_train)), replace=False)
+    ite = rng.choice(len(X_test), min(n_test, len(X_test)), replace=False)
+    Xa, Ya, Xb = X_train[itr], Y_train[itr], X_test[ite]
+    d = (Xb**2).sum(1)[:, None] - 2 * Xb @ Xa.T + (Xa**2).sum(1)[None]  # (n_test, n_train)
+    nn = np.argpartition(d, k, axis=1)[:, :k]
+    return r2_score(Y_test[ite], Ya[nn].mean(1))
+
+
+def evaluate(encoder, predictor, obs: np.ndarray, actions: np.ndarray, gt: Any, key: jax.Array,
+             env_params=None) -> dict[str, Any]:
     z = encode_all(encoder, obs)  # (E, T+1, D)
     E = z.shape[0]
     tr, te = slice(0, E // 2), slice(E // 2, E)
@@ -91,15 +108,20 @@ def evaluate(encoder, predictor, obs: np.ndarray, actions: np.ndarray, gt: Any, 
     pair = np.concatenate([z[:, :-1], z[:, 1:]], axis=-1)  # (E, T, 2D): [z_{t−1}, z_t] for t = 1..T
     vel_pair = probe_r2(flat(pair[tr]), flat(vel[tr, 1:]), flat(pair[te]), flat(vel[te, 1:]))
 
+    knn = knn_r2(flat(z[tr]), flat(pos[tr]), flat(z[te]), flat(pos[te]))
     z_pred = np.asarray(_predict(predictor, jnp.asarray(z[:, :-1]), jnp.asarray(actions)))  # (E, T, D)
     out = {
         "pos_r2_x": float(pos_r2[0]),
         "pos_r2_y": float(pos_r2[1]),
         "vel_r2_single": float(vel_single.mean()),
         "vel_r2_pair": float(vel_pair.mean()),
+        "knn_r2": float(knn.mean()),
         "pred_mse": float(np.mean((z_pred - z[:, 1:]) ** 2)),
         "copy_mse": float(np.mean((z[:, :-1] - z[:, 1:]) ** 2)),
         "latent_dim": D,
     }
     out.update(gaussianity(z, key))
+    if env_params is not None:
+        geo = latent_geometry(lambda f: encode_all(encoder, f[None])[0], env_params)
+        out.update({f"geo_{k}": v for k, v in geo.items()})
     return out
