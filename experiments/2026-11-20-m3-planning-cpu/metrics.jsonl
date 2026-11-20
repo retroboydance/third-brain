@@ -1,0 +1,9 @@
+{"mode": "latent", "H": 4, "success": 0.359375, "median_steps": 4.0, "efficiency": 1.0, "final_dist": 0.38668110966682434, "seconds": 15.776574629000152}
+{"mode": "probe", "H": 4, "success": 1.0, "median_steps": 7.0, "efficiency": 1.0, "final_dist": 0.009746251627802849, "seconds": 16.86597036000012}
+{"mode": "true", "H": 4, "success": 1.0, "median_steps": 7.0, "efficiency": 1.0, "final_dist": 0.004756435751914978, "seconds": 3.3898957650001194}
+{"mode": "latent", "H": 8, "success": 0.546875, "median_steps": 5.0, "efficiency": 0.9887755102040817, "final_dist": 0.2895868718624115, "seconds": 29.283603244999995}
+{"mode": "probe", "H": 8, "success": 1.0, "median_steps": 7.0, "efficiency": 0.9946128090659341, "final_dist": 0.014280055649578571, "seconds": 27.125025451000056}
+{"mode": "true", "H": 8, "success": 1.0, "median_steps": 7.0, "efficiency": 0.9946128090659341, "final_dist": 0.011241970583796501, "seconds": 3.7956426990001546}
+{"mode": "latent", "H": 16, "success": 1.0, "median_steps": 9.0, "efficiency": 0.8180771636305045, "final_dist": 0.027210528030991554, "seconds": 52.44576932399991}
+{"mode": "probe", "H": 16, "success": 1.0, "median_steps": 8.0, "efficiency": 0.9205738705738706, "final_dist": 0.02511661686003208, "seconds": 51.81182095100007}
+{"mode": "true", "H": 16, "success": 1.0, "median_steps": 8.0, "efficiency": 0.9307611225579976, "final_dist": 0.027224857360124588, "seconds": 4.486119206000012}

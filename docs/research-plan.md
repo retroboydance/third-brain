@@ -22,7 +22,7 @@ Each hypothesis can fail; a clean negative result counts.
 
 1. K-step open-loop prediction loss (K ∈ {1, 4, 8}) × latent size D ∈ {8, 64} at λ = 0.01, judged mainly on geometry (rank correlation, range90). Needed before M3.
 2. H5 test: free moving dots in stage 1, λ sweep per number of dots.
-3. Then M3 (planning) with the best (λ, K, D).
+3. ~~M3 (planning) with λ = 0.01, K = 8, D = 64~~ done on CPU; full GPU run pending.
 
 ## Milestones
 
@@ -31,7 +31,7 @@ Each hypothesis can fail; a clean negative result counts.
 | M0 | Repo setup + theory checks | `uv run pytest` passes; checks for §1–§6 of theory notes run and agree with the formulas |
 | M1 | Environment stage 1 (empty room) + data generation + video/frame visualisation | Determinism and shape tests pass; 10k trajectories generate in seconds on GPU |
 | M2 | Encoder + SIGReg + one-step predictor on stage 1; linear probes | Embeddings pass a Gaussianity check; agent position linearly decodable (R² > 0.9). *Found:* not jointly achievable in stage 1 at any single λ (sweep); linear R² > 0.9 for λ ≤ 0.01, Gaussianity improves only above it. Geometry for planning is the open issue. |
-| M3 | CEM planner, goal reaching on stage 1 | Success-vs-horizon curve |
+| M3 | CEM planner, goal reaching on stage 1 | Success-vs-horizon curve. *Found (CPU):* limited by cost geometry, not model error; long horizons compensate (`experiments/2026-11-20-m3-planning-cpu`). |
 | M4 | Predictor variants P0–P3; drift metrics; stage 2 (walls) | H1 and H3 evaluated |
 | M5 | Stage 3 distractors incl. look-alike mode | H4 evaluated; distractor information in latent measured |
 | M6 | Stage 5 memory task | H2 evaluated; memory curves per predictor |

@@ -1,0 +1,18 @@
+{
+  "run": "/tmp/k8",
+  "horizons": [
+    4,
+    8,
+    16
+  ],
+  "episodes": 64,
+  "chunk": 32,
+  "episode_len": 60,
+  "n_samples": 128,
+  "n_elites": 16,
+  "n_iters": 5,
+  "seed": 1,
+  "distance_plot_horizon": 16,
+  "out_root": "/tmp/m3f",
+  "model_run": "/tmp/k8"
+}

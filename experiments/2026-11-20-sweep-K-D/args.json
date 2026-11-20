@@ -1,0 +1,23 @@
+{
+  "name": "sweep-K-D",
+  "lams": [
+    0.01
+  ],
+  "horizons": [
+    1,
+    4,
+    8
+  ],
+  "dims": [
+    8,
+    64
+  ],
+  "seeds": [
+    0
+  ],
+  "steps": 3000,
+  "eval_every": 1000,
+  "x": "K",
+  "plots_per_run": true,
+  "out_root": "experiments"
+}
