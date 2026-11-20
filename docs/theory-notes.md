@@ -3,6 +3,35 @@
 Status tags: **[established]** known result, **[conjecture]** plausible and testable, **[analogy]** suggestive only, **[open]** unknown.
 Each section should have a check in `scripts/checks/`.
 
+**Checks (M0, 2026-11-20).** `uv run python scripts/checks/sN_*.py` prints measured vs predicted and saves a figure to `docs/figures/checks/`; `uv run pytest` runs fast versions of all of them. All of §1–§6 pass on 8 seeds. Three statements below were corrected because the checks didn't support them as written (§2, §5, §6), and §0 and §5 gained derived results.
+
+---
+
+## §0 What a SIGReg value means [established, derived here]
+
+Implementation: `src/third_brain/losses/sigreg.py`, matching the reference library. For one projection s ∈ ℝ^N the Epps–Pulley statistic is
+
+  EP(s) = N ∫ |φ̂(t) − φ(t)|² w(t) dt,  φ̂(t) = (1/N) Σ_n e^{i t s_n},  φ(t) = w(t) = e^{−t²/2}.
+
+**A Gaussian batch does not score 0.** Intuition: φ̂ is an average of N random unit complex numbers, so it fluctuates around φ, and the N in front exactly cancels the 1/N shrinkage of that fluctuation.
+
+1. For fixed t, φ̂(t) is a mean of N i.i.d. terms e^{its_n}, each with mean φ(t) and E|e^{its}|² = 1.
+2. So E|φ̂(t) − φ(t)|² = Var(φ̂(t)) = (1/N)(1 − φ(t)²).
+3. E[EP] = ∫ (1 − e^{−t²}) e^{−t²/2} dt = ∫ e^{−t²/2} dt − ∫ e^{−3t²/2} dt.
+4. With ∫ e^{−a t²} dt = √(π/a): E[EP] = √(2π) − √(2π/3) ≈ **1.059**, for any N. (1.052 on our grid, which stops at |t| = 3.)
+
+**A collapsed batch** (all s_n = 0): φ̂ = 1, so EP = N ∫ (1 − e^{−t²/2})² e^{−t²/2} dt = N(√(2π) − 2√π + √(2π/3)) ≈ **0.409 N** (0.402 N on our grid). It grows with N, so collapse is penalised harder in bigger batches.
+
+**Blind spot: product distributions in high D.** Project z with i.i.d. non-Gaussian coordinates (excess kurtosis κ) onto a uniformly random unit u. The projection has excess kurtosis κ Σ_i u_i⁴, and E u_i⁴ = 3/(D(D+2)), so on average **κ · 3/(D+2)**: the non-Gaussianity fades like 1/D (central limit theorem). For a unit-variance uniform cube (κ = −1.2), N = 2048:
+
+| D | SIGReg, random directions | SIGReg along the coordinate axes | projection kurtosis, measured / theory |
+|---|---|---|---|
+| 2 | 19.8 | 37.8 | −0.90 / −0.90 |
+| 8 | 2.2 | 33.2 | −0.35 / −0.36 |
+| 64 | 1.0 (≈ Gaussian) | 33.7 | −0.054 / −0.055 |
+
+At D = 64, SIGReg cannot tell the cube from a Gaussian (it only becomes detectable around N ≈ 65k: 1.57). The flip side: what SIGReg can't see, it doesn't penalise, so an encoder could have strongly non-Gaussian *coordinates* while passing SIGReg. **Consequence for H1:** a SIGReg-only drift metric is blind to this kind of drift. Also log the axis-aligned statistic (EP of each latent coordinate, and of the top PCA directions). Checks: `tests/losses/test_sigreg.py`.
+
 ---
 
 ## §1 Concentration on a shell [established]
@@ -11,13 +40,20 @@ If z ~ N(0, I_D), then ‖z‖² ~ χ²_D, with mean D and variance 2D. So ‖z�
 
 **Intuition:** in high dimensions almost all Gaussian samples lie in a thin shell of radius √D. The *direction* carries nearly all the information.
 **Check:** sample, plot a histogram of ‖z‖/√D for D = 2, 16, 64, 256.
+**Result:** mean and variance of ‖z‖² match D and 2D to < 1%; the spread of ‖z‖/√D matches the exact χ formula, std = √(D − m²)/√D with m = √2 Γ((D+1)/2)/Γ(D/2). The approximation 1/√(2D) is 8% off at D = 2 (0.46 vs 0.50) and within 1% from D = 16. `scripts/checks/s1_shell.py`
+
+![§1](figures/checks/s1_shell.png)
 
 ## §2 Rotation invariance [established]
 
 For any orthogonal R, Rz ~ N(0, I) when z ~ N(0, I), because the covariance is R I Rᵀ = I. (Maxwell's characterisation: the isotropic Gaussian is the only distribution with independent coordinates that's rotation-invariant.)
 
 **Consequence:** rotations are the symmetry group of SIGReg's target distribution.
-**Check:** rotate samples; SIGReg statistic unchanged.
+~~**Check:** rotate samples; SIGReg statistic unchanged.~~ **Corrected:** that check can't fail, so it tests nothing. (Rz)ᵀu = zᵀ(Rᵀu), so SIGReg(Rz; U) = SIGReg(z; RᵀU) exactly, and RᵀU is as uniformly random as U. So *expected* SIGReg is rotation invariant for **every** distribution: a property of slicing, not of the Gaussian.
+**Check (revised):** rotation leaves the Gaussian's *coordinate* distributions unchanged, and changes a non-Gaussian's.
+**Result:** the identity holds exactly (difference 0 in float32). Gaussian, D = 64: axis-aligned EP ≈ 1.05 before and after a random rotation. Uniform cube: axis EP ≈ 130× the null value before rotation, ≈ null after (its rotated coordinates are CLT sums, §0). `scripts/checks/s2_rotation.py`
+
+![§2](figures/checks/s2_rotation.png)
 
 ## §3 Rotations from the Lie algebra [established]
 
@@ -25,6 +61,9 @@ If S is any D×D matrix, A = S − Sᵀ is skew-symmetric and R = exp(A) is a ro
 
 **Code:** `jax.scipy.linalg.expm(S - S.T)`.
 **Check:** ‖RᵀR − I‖ ≈ 0, det R ≈ 1; norms preserved along the flow.
+**Result:** float32, D = 64: max |RᵀR − I| ≤ 1.1e-5 for spectral radius up to ~250; det R within ~D · 1e-5 of 1 (the determinant compounds the per-singular-value error). Norm along the flow constant to 1e-6 over t ∈ [0, 10]. Don't integrate the flow with Euler: for skew A, zᵀAz = 0, so ‖z + hAz‖² = ‖z‖² + h²‖Az‖² exactly, and every step spirals out (norm ×2.0 by t = 10 with h = 0.05). `scripts/checks/s3_expm.py`
+
+![§3](figures/checks/s3_expm.png)
 
 ## §4 Variance-preserving update [established]
 
@@ -38,6 +77,9 @@ because a sum of independent Gaussians is Gaussian and Cov(b') = (1−β) R Rᵀ
 - **Continuous-time limit** (β = dt): dz = −½ z dt + dW, an Ornstein–Uhlenbeck process with stationary distribution N(0, I). A rotation term A z can be added to the drift without changing that.
 
 **Check:** iterate 1000 steps from N(0, I) and confirm the mean, covariance and SIGReg statistic stay put.
+**Result:** from N(0, I) (N = 8192, D = 64, β = 0.1): covariance error stays at the sampling floor √((D² + D)/N) = 0.71, ‖b‖²/D = 1.000, SIGReg = 1.06 (null 1.05). Extra check, from a collapsed start b₀ = 0: unrolling gives Cov_t − I = (1−β)^t (R^t C₀ R^{−t} − I), and the Frobenius norm is rotation invariant, so ‖Cov_t − I‖_F = (1−β)^t √D. Measured matches to < 2% once sampling noise is included. That noise floor is (1 − (1−β)^t)√((D² + D)/N), because the true covariance is (1 − (1−β)^t) I, not I; my first version used the full floor and was 5–9% off. Continuous time: (A − ½I)Σ + Σ(A − ½I)ᵀ + I = 0 holds at Σ = I because A + Aᵀ = 0. `scripts/checks/s4_vp_update.py`
+
+![§4](figures/checks/s4_vp_update.png)
 
 ## §5 When state-dependent transitions preserve N(0, I) [open, with partial results]
 
@@ -45,20 +87,42 @@ The deterministic part T(b) = R(·) b preserves N(0, I) iff T *pushes N(0, I) fo
 
 - **R depends only on the action a, and a is independent of b:** preserved [established].
 - **R depends on b only through ‖b‖:** preserved [established]. Each sphere is mapped to itself by a fixed rotation, so the uniform distribution on each sphere and the radius distribution are both unchanged.
-- **General R(b):** not guaranteed [open]. Characterising useful subfamilies is part of the research question.
-- **P3 injects W z instead of ε:** exact only if z is independent of b. In a trajectory they are correlated [open: measure the drift empirically].
-- **State-dependent β:** breaks per-step invariance. The question is whether the *dataset-level* distribution can stay N(0, I) [open].
+- **General R(b):** not preserved in general [established, by counterexample]. In 2D, rotate b by 0.5 sin φ(b), where φ is b's angle. The map φ ↦ φ + 0.5 sin φ is a bijection of the circle, but it stretches angles near 0 (slope 1.5) and squeezes them near π (slope 0.5), so the angle density stops being uniform. After one step SIGReg is ≈ 600× the null value; after 20 steps, nearly all the mass sits at φ = π. Characterising *useful* subfamilies is still part of the research question [open].
+- **P3 injects W z instead of ε:** exact only if z is independent of b. In a trajectory they are correlated. **The resulting drift has a closed form** [established, derived here], below.
+- **State-dependent β:** breaks per-step invariance. One step of b' = √(1−β(b)) b + √β(b) ε with b ~ N(0, I) gives coordinate-averaged variance **1 − Cov(β(b), ‖b‖²/D)** [established, derived here]: E‖b'‖²/D = E[(1−β)‖b‖²]/D + E[β] = 1 − (E[β r] − E[β]E[r]) with r = ‖b‖²/D, E r = 1. Forgetting faster where the norm is large shrinks the variance. Measured 0.9803 vs predicted 0.9798. Whether the *dataset-level* distribution can stay N(0, I) is still [open].
+
+**P3 with correlated observations, derived.** Model the observation latents as an AR(1): z_t = ρ z_{t−1} + √(1−ρ²) ξ_t, each z_t ~ N(0, I), with ξ fresh noise. P3 is b_{t+1} = a R b_t + c z_t with a = √(1−β), c = √β. (W = I without loss of generality.)
+
+*Intuition.* If R ≈ I, the same z direction keeps getting added, in phase, like pushing a swing in time: the variance builds up. If R turns the state between steps, the repeated pushes land in different directions and partly cancel.
+
+1. Cross-covariance K = E[b_t z_tᵀ]. b_t depends only on z_{t−1}, z_{t−2}, …, and z_t = ρ z_{t−1} + fresh noise, so K_t = ρ E[b_t z_{t−1}ᵀ] = ρ E[(a R b_{t−1} + c z_{t−1}) z_{t−1}ᵀ] = ρ(a R K_{t−1} + c I). At stationarity: **K = cρ (I − aρR)⁻¹**.
+2. Covariance Σ = E[b bᵀ] at stationarity: Σ = a² R Σ Rᵀ + c² I + ac (R K + Kᵀ Rᵀ).
+3. Everything is a function of R, which is normal. In a rotation plane with angle θ, R acts like the complex number e^{iθ}, K like k = cρ/(1 − aρe^{iθ}), and Σ like a real scalar s (it commutes with R). Step 2 becomes s = a² s + c² + 2ac · Re(e^{iθ} k).
+4. Use 1 − a² = c² = β and divide by β: s = 1 + 2aρ · Re[e^{iθ}/(1 − aρ e^{iθ})]. Multiply top and bottom by the conjugate (1 − aρ e^{−iθ}): Re[…] = (cos θ − aρ)/(1 − 2aρ cos θ + a²ρ²).
+
+  **s(θ) = 1 + 2aρ (cos θ − aρ) / (1 − 2aρ cos θ + a²ρ²)**
+
+Sanity checks: ρ = 0 gives s = 1 (fresh noise, §4). θ = 0 (no rotation) gives **(1 + aρ)/(1 − aρ)**. θ = π gives (1 − aρ)/(1 + aρ). s > 1 exactly when cos θ > aρ.
+
+Numbers, β = 0.1 (a = 0.949): ρ = 0.5 → s(0) = 2.8; ρ = 0.9 → s(0) = **12.7**, s(π) = 0.08. Simulated variances match s(θ) to within 4% in all 32 planes, for ρ ∈ {0, 0.5, 0.9}. `scripts/checks/s5_state_dependent.py`
+
+**Why it matters (candidly).** Consecutive frames of a smooth environment give highly correlated z, so ρ will be close to 1 for most latent directions. Then P3 is not N(0, I)-preserving in practice: its variance inflates in slowly-rotating directions and deflates in fast ones. That cuts against H1 as stated. Things to try [conjecture]: (i) inject the innovation z_t − E[z_t | past] (for an AR(1), exactly √(1−ρ²) ξ_t) instead of z_t; (ii) pick β per direction so s(θ) = 1; (iii) measure ρ on real encoder latents before building P3. Recorded in `docs/decisions.md` as an open issue for M4.
+
+![§5](figures/checks/s5_state_dependent.png)
 
 ## §6 Forgetting rate: the data processing inequality [established]
 
 Along a Markov chain b₀ → b₁ → … → b_t, I(b₀; b_t) can only stay the same or decrease. Invertible deterministic steps keep it constant (no forgetting); noise or non-invertibility make it decrease.
 
-For the §4 update with fixed R and fixed β, b_t = (1−β)^{t/2} R^t b₀ + (independent Gaussian noise with variance 1 − (1−β)^t). Each coordinate has squared correlation ρ² = (1−β)^t with b₀, so
+For the §4 update with fixed R and fixed β, b_t = (1−β)^{t/2} R^t b₀ + (independent Gaussian noise with variance 1 − (1−β)^t). ~~Each coordinate has squared correlation ρ² = (1−β)^t with b₀~~ **Corrected:** that's only true when R = I; with a rotation, the information moves to other coordinates. The right argument uses *canonical* correlations, the singular values of the whitened cross-covariance (1−β)^{t/2} R^t. R^t is orthogonal, so all D of them equal (1−β)^{t/2}, and for jointly Gaussian variables I = −½ Σ_k log(1 − ρ_k²), so
 
   **I(b₀; b_t) = −(D/2) · log(1 − (1−β)^t)**   (nats).
 
 **Intuition:** fixed β gives one memory half-life for *everything*: the cue and the nuisance fade at the same rate. That's why selectivity (H2) is needed.
 **Check:** estimate I(b₀; b_t) from samples (Gaussian closed form from the empirical correlation) and compare with the formula.
+**Result:** D = 64, β = 0.05, N = 100k. The joint-Gaussian estimate ½(log det Ĉ₀₀ + log det Ĉ_tt − log det Ĉ) matches the formula within 0.2% for t ≤ 50 (e.g. 29.24 vs 29.22 nats at t = 10). At t = 100 it reads 0.214 vs 0.190: the expected plug-in bias of ≈ D²/(2N) = 0.02 nats. The naive per-coordinate estimate gives 0.47 nats where the truth is 95.9: it misses the rotation entirely. Correlation half-life: ln 2 / (−ln(1−β)) = 13.5 steps. `scripts/checks/s6_forgetting.py`
+
+![§6](figures/checks/s6_forgetting.png)
 
 ## §7 Where a jammer attacks [established]
 

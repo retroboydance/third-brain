@@ -50,7 +50,7 @@ docs/
 uv sync --extra cuda                      # install, GPU (plain `uv sync` = CPU-only JAX)
 uv run pytest                             # tests
 uv run python -m third_brain.train --help # training CLI (tyro)
-uv run python scripts/checks/<name>.py    # theory checks
+uv run python scripts/checks/<name>.py    # theory checks (s1_shell … s6_forgetting), figures -> docs/figures/checks/
 uv run python scripts/viz/watch_planner.py --planner cem --scenario wall   # watch a planner (GIF)
 ```
 
@@ -85,4 +85,6 @@ uv run python scripts/viz/watch_planner.py --planner cem --scenario wall   # wat
 
 - **Stage 0:** done. Docs written; all Stage 0 decisions confirmed in `docs/decisions.md` (2026-11-20); git initialised.
 - **Planner written early** (2026-11-20): `planning/` + 23 tests on a toy latent dynamics; `scripts/viz/watch_planner.py` animates a planning episode. `pyproject.toml` + `uv.lock` in place (Python 3.12, JAX 0.12.1, Flax 0.12.12); GPU install not yet tried on the owner's machine.
-- **Next:** M0 (repo setup + theory checks), then M1 (environment stage 1).
+- **M0 done** (2026-11-20): `uv run pytest` passes (41 tests); theory checks §1–§6 in `scripts/checks/` agree with the formulas (8 seeds); `losses/sigreg.py` implemented and verified against a brute-force reference. Corrections and new results are in `docs/theory-notes.md` (§0, §2, §5, §6).
+- **Open before M4:** P3's variance drift with correlated inputs (theory-notes §5, decisions.md).
+- **Next:** M1 (environment stage 1 + data generation + visualisation).

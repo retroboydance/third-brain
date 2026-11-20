@@ -25,7 +25,7 @@ For a batch of embeddings Z ∈ ℝ^{N×D} (flatten batch and time):
 3. Compute a 1D goodness-of-fit statistic of each s_m against N(0, 1). LeJEPA uses the **Epps–Pulley** statistic, which compares empirical and Gaussian characteristic functions over a grid of frequencies.
 4. Average over directions.
 
-**Before implementing:** read the LeJEPA paper's SIGReg section and its reference code for the exact statistic, frequency grid and weighting, and note any differences in `decisions.md`. Test: Gaussian samples give a small value; uniform, low-rank or collapsed samples give a large one.
+Implemented in `src/third_brain/losses/sigreg.py`, matching the reference library (t ∈ [0, 3], 17 points, symmetric doubling); differences from the paper's pseudocode are in `decisions.md`. Scale: a Gaussian batch scores ≈ 1.05 (not 0), a collapsed one ≈ 0.40 N (theory-notes §0). Tests: Gaussian ≈ null; low-rank, scaled, shifted and collapsed batches large. **Not** detected at D = 64: distributions with i.i.d. non-Gaussian coordinates (e.g. a uniform cube), whose random projections are nearly Gaussian (theory-notes §0).
 
 ## Losses
 
@@ -62,4 +62,4 @@ Ridge-regression or logistic probes from `z_t` and `b_t` to each ground-truth va
 
 ## Metrics vs horizon
 
-For k up to 100 steps of open-loop rollout: prediction error, SIGReg statistic on predicted latents, histogram of ‖ẑ‖/√D (should concentrate near 1, theory §1), and planning success.
+For k up to 100 steps of open-loop rollout: prediction error, SIGReg statistic on predicted latents, **axis-aligned Epps–Pulley** on predicted latents (per coordinate and top PCA directions; catches drift SIGReg can't see, theory §0), per-direction variance of b (P3's correlated-input drift, theory §5), histogram of ‖ẑ‖/√D (should concentrate near 1, theory §1), and planning success.

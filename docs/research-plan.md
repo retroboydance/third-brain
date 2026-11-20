@@ -10,7 +10,7 @@ Background: the family of all Markov kernels with N(0, I) as stationary distribu
 
 ## Hypotheses
 
-- **H1 — Drift.** An N(0, I)-preserving recurrence (predictor P3) drifts less from N(0, I) over long open-loop rollouts, and has lower long-horizon prediction error, than an unconstrained MLP predictor (P0).
+- **H1 — Drift.** An N(0, I)-preserving recurrence (predictor P3) drifts less from N(0, I) over long open-loop rollouts, and has lower long-horizon prediction error, than an unconstrained MLP predictor (P0). *Caveat (M0):* P3 is only exactly preserving with independent inputs; with correlated observations its variance drifts by a known factor (theory-notes §5), so H1 should compare P3 with and without an innovation-input fix.
 - **H2 — Selectivity.** With a fixed forgetting rate β, there's an unavoidable trade-off between memory length and nuisance suppression (`theory-notes.md` §6 gives the formula). State/action-dependent forgetting (P2, P3-selective) beats that trade-off on the memory task.
 - **H3 — Planning.** Planning success at long horizons tracks latent drift: less drift, more success.
 - **H4 — Actions break symmetry.** With a look-alike distractor identical to the agent, an action-free JEPA can't reliably tell which dot is the agent. An action-conditioned one can, because only the agent responds to actions. (Analogy to side information breaking symmetrizability, `theory-notes.md` §8.)
