@@ -22,7 +22,7 @@ from typing import Any, NamedTuple
 import jax
 import jax.numpy as jnp
 
-from third_brain.planning.common import CostFn, RolloutFn, evaluate
+from third_brain.planning.common import CostFn, RolloutFn, evaluate, sample_noise
 
 
 @dataclasses.dataclass(frozen=True)
@@ -37,6 +37,18 @@ class CEMConfig:
     momentum: float = 0.1  # weight on the OLD μ, σ when refitting (0 = no smoothing)
     action_low: float = -1.0
     action_high: float = 1.0
+    noise_corr: float = 0.8  # ρ: AR(1) correlation of the noise along the horizon (0 = i.i.d.)
+    include_mean: bool = True  # always evaluate the current plan as one candidate (as in iCEM)
+    record: bool = False  # keep every iteration's samples in info.trace (for visualisation)
+
+
+class Trace(NamedTuple):
+    """Everything the planner looked at, per iteration. Only filled if cfg.record."""
+
+    samples: jax.Array  # (I, N, H, A) candidate action sequences
+    costs: jax.Array  # (I, N)
+    weights: jax.Array  # (I, N) 1/K on elites, 0 elsewhere (MPPI: softmax weights)
+    mean: jax.Array  # (I, H, A) the plan after each iteration
 
 
 class CEMInfo(NamedTuple):
@@ -45,6 +57,7 @@ class CEMInfo(NamedTuple):
     best_actions: jax.Array  # (H, A) cheapest single sample seen in any iteration
     best_cost: jax.Array  # ()
     elite_cost: jax.Array  # (n_iters,) mean elite cost per iteration; should fall
+    trace: Trace | None  # None unless cfg.record
 
 
 @functools.partial(jax.jit, static_argnames=("cfg", "rollout_fn", "cost_fn"))
@@ -69,7 +82,9 @@ def cem_plan(
 
     def iteration(carry, key):
         mean, std = carry
-        eps = jax.random.normal(key, (cfg.n_samples, *shape))  # (N, H, A)
+        eps = sample_noise(key, (cfg.n_samples, *shape), cfg.noise_corr)  # (N, H, A)
+        if cfg.include_mean:  # candidate 0 is the current plan itself (no noise)
+            eps = eps.at[0].set(0.0)
         actions = jnp.clip(mean + std * eps, cfg.action_low, cfg.action_high)  # (N, H, A)
         _, costs = evaluate(rollout_fn, cost_fn, model, start, goal, actions)  # (N,)
 
@@ -83,12 +98,14 @@ def cem_plan(
         new_std = jnp.maximum(new_std, cfg.min_std)
 
         out = (elites[0], -neg_elite_costs[0], -neg_elite_costs.mean())
+        if cfg.record:
+            weights = jnp.zeros(cfg.n_samples).at[idx].set(1.0 / cfg.n_elites)  # (N,)
+            out = out + (Trace(actions, costs, weights, new_mean),)
         return (new_mean, new_std), out
 
     keys = jax.random.split(key, cfg.n_iters)
-    (mean, std), (best_per_iter, best_cost_per_iter, elite_cost) = jax.lax.scan(
-        iteration, (mean, std), keys
-    )  # best_per_iter (n_iters, H, A)
+    (mean, std), outs = jax.lax.scan(iteration, (mean, std), keys)
+    best_per_iter, best_cost_per_iter, elite_cost = outs[:3]  # best_per_iter (n_iters, H, A)
 
     i_best = jnp.argmin(best_cost_per_iter)
     info = CEMInfo(
@@ -97,5 +114,6 @@ def cem_plan(
         best_actions=best_per_iter[i_best],
         best_cost=best_cost_per_iter[i_best],
         elite_cost=elite_cost,
+        trace=outs[3] if cfg.record else None,
     )
     return jnp.clip(mean, cfg.action_low, cfg.action_high), info

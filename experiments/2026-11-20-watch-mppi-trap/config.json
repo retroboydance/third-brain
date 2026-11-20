@@ -1,0 +1,29 @@
+{
+  "args": {
+    "planner": "mppi",
+    "scenario": "trap",
+    "seed": 0,
+    "steps": 60,
+    "horizon": 25,
+    "n_samples": 128,
+    "n_iters": 5,
+    "detail_steps": 3,
+    "max_lines": 128,
+    "fps": 8,
+    "out_root": "experiments"
+  },
+  "planner_cfg": {
+    "horizon": 25,
+    "action_dim": 2,
+    "n_samples": 128,
+    "n_iters": 5,
+    "noise_std": 0.3,
+    "temperature": 0.1,
+    "normalize_costs": true,
+    "action_low": -1.0,
+    "action_high": 1.0,
+    "noise_corr": 0.8,
+    "include_mean": true,
+    "record": true
+  }
+}

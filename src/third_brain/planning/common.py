@@ -34,7 +34,7 @@ def goal_cost(
     latents: jax.Array,
     actions: jax.Array,
     z_goal: jax.Array,
-    running_weight: float = 0.1,
+    running_weight: float = 1.0,
     action_weight: float = 0.0,
 ) -> jax.Array:
     """Distance-to-goal cost from architecture.md.
@@ -74,6 +74,34 @@ def evaluate(
     latents = jax.vmap(rollout_fn, in_axes=(None, None, 0))(model, start, actions)  # (N, H, D)
     costs = jax.vmap(cost_fn, in_axes=(0, 0, None))(latents, actions, goal)  # (N,)
     return latents, costs
+
+
+def sample_noise(key: jax.Array, shape: tuple[int, int, int], corr: float = 0.0) -> jax.Array:
+    """Standard-normal exploration noise (N, H, A), optionally correlated in time.
+
+    AR(1) along the horizon axis:
+
+        ε_0 = ξ_0,    ε_t = ρ ε_{t-1} + √(1 − ρ²) ξ_t,    ξ_t ~ N(0, I)
+
+    Each ε_t is still N(0, I) (variance ρ² + (1 − ρ²) = 1, by induction),
+    but neighbouring steps point the same way, so a sample makes sustained
+    moves instead of jittering. Corr(ε_s, ε_t) = ρ^|t−s|, so the noise summed
+    over k steps has variance
+
+        k + 2 Σ_{j=1}^{k−1} (k − j) ρ^j        (→ k (1 + ρ)/(1 − ρ) for large k)
+
+    instead of k. ρ = 0 is i.i.d. noise. See docs/planning.md, "Exploration".
+    """
+    xi = jax.random.normal(key, shape)  # (N, H, A)
+    if corr == 0.0:  # static float, so a Python `if` is fine
+        return xi
+
+    def body(prev, x):  # prev, x: (N, A)
+        e = corr * prev + jnp.sqrt(1.0 - corr**2) * x
+        return e, e
+
+    _, rest = jax.lax.scan(body, xi[:, 0], jnp.swapaxes(xi[:, 1:], 0, 1))  # (H-1, N, A)
+    return jnp.concatenate([xi[:, :1], jnp.swapaxes(rest, 0, 1)], axis=1)  # (N, H, A)
 
 
 def shift_plan(actions: jax.Array, fill_value: float = 0.0) -> jax.Array:

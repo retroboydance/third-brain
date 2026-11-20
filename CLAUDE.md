@@ -47,10 +47,11 @@ docs/
 ## Commands
 
 ```bash
-uv sync                                   # install
+uv sync --extra cuda                      # install, GPU (plain `uv sync` = CPU-only JAX)
 uv run pytest                             # tests
 uv run python -m third_brain.train --help # training CLI (tyro)
 uv run python scripts/checks/<name>.py    # theory checks
+uv run python scripts/viz/watch_planner.py --planner cem --scenario wall   # watch a planner (GIF)
 ```
 
 ## JAX conventions
@@ -77,10 +78,11 @@ uv run python scripts/checks/<name>.py    # theory checks
 - When introducing maths: give the intuition, the equation, and a short numerical check. Walk derivations step by step. Never "it can be shown".
 - Be candid when an idea doesn't hold up.
 - Planning is new to me. Claude wrote `planning/` (CEM, MPPI) with a guide in `docs/planning.md`; explain planner changes with the same intuition → equation → numerical check pattern.
+- I'm a visual learner: where it helps, show behaviour as plots or animations (see `scripts/viz/`), not only numbers.
 - Hardware: RTX 4070 Laptop, 8 GB VRAM. Run with `XLA_PYTHON_CLIENT_PREALLOCATE=false`; keep batch sizes within 8 GB.
 
 ## Status
 
 - **Stage 0:** done. Docs written; all Stage 0 decisions confirmed in `docs/decisions.md` (2026-11-20); git initialised.
-- **Planner written early** (2026-11-20): `planning/` + 18 tests on a toy latent dynamics, tested with JAX 0.12.1 on CPU. Needs `pyproject.toml` (M0) before `uv run pytest` works here.
+- **Planner written early** (2026-11-20): `planning/` + 23 tests on a toy latent dynamics; `scripts/viz/watch_planner.py` animates a planning episode. `pyproject.toml` + `uv.lock` in place (Python 3.12, JAX 0.12.1, Flax 0.12.12); GPU install not yet tried on the owner's machine.
 - **Next:** M0 (repo setup + theory checks), then M1 (environment stage 1).

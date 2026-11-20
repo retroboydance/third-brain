@@ -19,6 +19,7 @@ from third_brain.planning import (
     evaluate,
     goal_cost,
     mppi_plan,
+    sample_noise,
     shift_plan,
 )
 
@@ -26,7 +27,7 @@ H, A = 16, 2
 GOAL = jnp.array([1.0, -0.5])
 START = jnp.zeros(2)
 STEP = jnp.array(0.1)  # 16 steps × 0.1 × |a|≤1 → reach up to 1.6 per axis
-TOL = 0.15  # goal tolerance; ‖goal‖ ≈ 1.12. Worst of 10 seeds: CEM 0.11 open loop.
+TOL = 0.15  # goal tolerance; ‖goal‖ ≈ 1.12. Worst of 10 seeds: 0.10 (CEM, MPC).
 
 
 def toy_rollout(model, start, actions):  # actions (H, A) -> latents (H, D)
@@ -39,7 +40,7 @@ def toy_rollout(model, start, actions):  # actions (H, A) -> latents (H, D)
 
 
 # Created once, at module level, so jit sees the same static object each call.
-cost = functools.partial(goal_cost, running_weight=0.1)
+cost = functools.partial(goal_cost, running_weight=1.0)
 terminal_only_cost = functools.partial(goal_cost, running_weight=0.0)
 
 PLANNERS = {
@@ -150,7 +151,7 @@ def test_cem_elite_cost_decreases():
 def test_mppi_temperature_limits():
     """λ → 0: MPPI mean equals the best sample. λ → ∞: mean of all samples."""
     key = jax.random.key(6)
-    base = dict(horizon=H, action_dim=A, n_iters=1, n_samples=64)
+    base = dict(horizon=H, action_dim=A, n_iters=1, n_samples=64, noise_corr=0.0, include_mean=False)
 
     greedy, info = mppi_plan(
         key, MPPIConfig(**base, temperature=1e-6), toy_rollout, cost, STEP, START, GOAL
@@ -167,3 +168,45 @@ def test_mppi_temperature_limits():
     samples = jnp.clip(0.3 * eps, -1.0, 1.0)
     np.testing.assert_allclose(flat, samples.mean(axis=0), atol=1e-5)
     assert info.ess[0] == pytest.approx(64.0, rel=1e-3)
+
+
+@pytest.mark.parametrize("name", ["cem", "mppi"])
+def test_record_trace(name):
+    """record=True fills info.trace without changing the plan."""
+    import dataclasses
+
+    plan, cfg = PLANNERS[name]
+    a_plain, info_plain = plan(jax.random.key(7), cfg, toy_rollout, cost, STEP, START, GOAL)
+    rec = dataclasses.replace(cfg, record=True)
+    a_rec, info = plan(jax.random.key(7), rec, toy_rollout, cost, STEP, START, GOAL)
+    assert info_plain.trace is None
+    np.testing.assert_allclose(a_plain, a_rec, atol=1e-6)
+    tr = info.trace
+    assert tr.samples.shape == (cfg.n_iters, cfg.n_samples, H, A)
+    assert tr.costs.shape == tr.weights.shape == (cfg.n_iters, cfg.n_samples)
+    np.testing.assert_allclose(tr.weights.sum(axis=1), 1.0, rtol=1e-5)
+    np.testing.assert_allclose(tr.mean[-1], a_rec if name == "mppi" else info.mean, atol=1e-6)
+
+
+@pytest.mark.parametrize("rho", [0.0, 0.8])
+def test_sample_noise_is_ar1(rho):
+    """Unit variance at every step, lag-1 correlation ρ, and the exact
+    finite-k variance of the summed noise (docs/planning.md, Exploration)."""
+    e = sample_noise(jax.random.key(8), (40_000, 12, 2), rho)  # (N, H, A)
+    assert e.shape == (40_000, 12, 2)
+    np.testing.assert_allclose(e.var(axis=(0, 2)), 1.0, atol=0.03)
+    lag1 = jnp.mean(e[:, 1:] * e[:, :-1])
+    np.testing.assert_allclose(lag1, rho, atol=0.02)
+    k = 6
+    exact = k + 2 * sum((k - j) * rho**j for j in range(1, k))
+    np.testing.assert_allclose(e[:, :k].sum(axis=1).var(), exact, rtol=0.05)
+
+
+def test_include_mean_evaluates_current_plan():
+    import dataclasses
+
+    plan, cfg = PLANNERS["cem"]
+    rec = dataclasses.replace(cfg, record=True, n_iters=1, init_std=0.5)
+    init = jnp.full((H, A), 0.3)
+    _, info = plan(jax.random.key(9), rec, toy_rollout, cost, STEP, START, GOAL, init)
+    np.testing.assert_allclose(info.trace.samples[0, 0], init)

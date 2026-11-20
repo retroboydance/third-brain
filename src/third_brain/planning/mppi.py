@@ -30,7 +30,8 @@ from typing import Any, NamedTuple
 import jax
 import jax.numpy as jnp
 
-from third_brain.planning.common import CostFn, RolloutFn, evaluate
+from third_brain.planning.cem import Trace
+from third_brain.planning.common import CostFn, RolloutFn, evaluate, sample_noise
 
 
 @dataclasses.dataclass(frozen=True)
@@ -44,6 +45,9 @@ class MPPIConfig:
     normalize_costs: bool = True  # divide cost gaps by std(c) before the softmax
     action_low: float = -1.0
     action_high: float = 1.0
+    noise_corr: float = 0.8  # ρ: AR(1) correlation of the noise along the horizon (0 = i.i.d.)
+    include_mean: bool = True  # always evaluate the current plan as one candidate (as in iCEM)
+    record: bool = False  # keep every iteration's samples in info.trace (for visualisation)
 
 
 class MPPIInfo(NamedTuple):
@@ -51,6 +55,7 @@ class MPPIInfo(NamedTuple):
     best_cost: jax.Array  # ()
     mean_cost: jax.Array  # (n_iters,) weighted mean cost per iteration
     ess: jax.Array  # (n_iters,) effective sample size 1/Σw², in [1, N]
+    trace: Trace | None  # None unless cfg.record
 
 
 @functools.partial(jax.jit, static_argnames=("cfg", "rollout_fn", "cost_fn"))
@@ -74,7 +79,9 @@ def mppi_plan(
     mean = jnp.zeros(shape) if init_mean is None else init_mean  # (H, A)
 
     def iteration(mean, key):
-        eps = jax.random.normal(key, (cfg.n_samples, *shape))  # (N, H, A)
+        eps = sample_noise(key, (cfg.n_samples, *shape), cfg.noise_corr)  # (N, H, A)
+        if cfg.include_mean:  # candidate 0 is the current plan itself (no noise)
+            eps = eps.at[0].set(0.0)
         actions = jnp.clip(mean + cfg.noise_std * eps, cfg.action_low, cfg.action_high)  # (N, H, A)
         _, costs = evaluate(rollout_fn, cost_fn, model, start, goal, actions)  # (N,)
 
@@ -87,10 +94,19 @@ def mppi_plan(
 
         i = jnp.argmin(costs)
         out = (actions[i], costs[i], jnp.sum(w * costs), 1.0 / jnp.sum(w**2))
+        if cfg.record:
+            out = out + (Trace(actions, costs, w, new_mean),)
         return new_mean, out
 
     keys = jax.random.split(key, cfg.n_iters)
-    mean, (best, best_cost, mean_cost, ess) = jax.lax.scan(iteration, mean, keys)
+    mean, outs = jax.lax.scan(iteration, mean, keys)
+    best, best_cost, mean_cost, ess = outs[:4]
 
-    info = MPPIInfo(best_actions=best[-1], best_cost=best_cost[-1], mean_cost=mean_cost, ess=ess)
+    info = MPPIInfo(
+        best_actions=best[-1],
+        best_cost=best_cost[-1],
+        mean_cost=mean_cost,
+        ess=ess,
+        trace=outs[4] if cfg.record else None,
+    )
     return mean, info
