@@ -37,3 +37,16 @@ def move(pos: jax.Array, action: jax.Array, params: EnvParams) -> tuple[jax.Arra
         q = q.at[axis].set(jnp.clip(q[axis], r, 1.0 - r))
         p = jnp.where(overlaps_wall(q, walls, r), p, q)
     return p, (p - pos) / params.dt
+
+
+def move_dots(key: jax.Array, pos: jax.Array, vel: jax.Array, params: EnvParams) -> tuple[jax.Array, jax.Array]:
+    """Free dots: AR(1) velocity, straight motion, elastic reflection at the arena edges.
+    Independent of the agent and of the actions. pos, vel (n, 2)."""
+    rho, sig = params.dot_rho, params.dot_sigma
+    vel = rho * vel + sig * jnp.sqrt(1 - rho**2) * jax.random.normal(key, vel.shape)
+    p = pos + vel * params.dt
+    lo, hi = params.dot_radius, 1.0 - params.dot_radius
+    below, above = p < lo, p > hi
+    p = jnp.where(below, 2 * lo - p, jnp.where(above, 2 * hi - p, p))  # mirror back inside
+    vel = jnp.where(below | above, -vel, vel)
+    return jnp.clip(p, lo, hi), vel

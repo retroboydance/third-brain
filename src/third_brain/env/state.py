@@ -31,11 +31,20 @@ class EnvParams:
     episode_len: int = 100  # T
     walls: tuple[Rect, ...] = ()  # stage 1: none
     goal_radius: float = 0.08  # success if ‖agent − goal‖ < goal_radius (evaluation only)
+    # free dots (H5 test): independent moving discs, unaffected by actions; 0 = none
+    n_dots: int = 0
+    dot_radius: float = 0.04
+    dot_rho: float = 0.9  # AR(1) correlation of dot velocity per step
+    dot_sigma: float = 0.6  # stationary std of each dot velocity component (agent: v_max = 1)
     # rendering
     edge_px: float = 0.5  # soft-edge width in pixels (anti-aliasing); 0 → hard edges
     background: tuple[float, float, float] = (0.10, 0.10, 0.12)
     wall_colour: tuple[float, float, float] = (0.55, 0.55, 0.58)
     agent_colour: tuple[float, float, float] = (0.98, 0.76, 0.20)
+    dot_colours: tuple[tuple[float, float, float], ...] = (
+        (0.20, 0.80, 0.90), (0.90, 0.30, 0.80), (0.30, 0.85, 0.30),
+        (0.90, 0.25, 0.20), (0.35, 0.45, 0.95), (0.90, 0.90, 0.90),
+    )  # dot i uses colour i mod 6; all distinct from the agent's yellow
 
     @property
     def walls_array(self) -> jax.Array:
@@ -48,6 +57,8 @@ class EnvState:
     agent_vel: jax.Array  # (2,) actual velocity over the last step (after collisions)
     goal_pos: jax.Array  # (2,) not rendered; for evaluation (success) and goal images
     t: jax.Array  # () int32
+    dots_pos: jax.Array = dataclasses.field(default_factory=lambda: jnp.zeros((0, 2)))  # (n_dots, 2)
+    dots_vel: jax.Array = dataclasses.field(default_factory=lambda: jnp.zeros((0, 2)))  # (n_dots, 2)
 
 
 @struct.dataclass
@@ -64,6 +75,7 @@ class GroundTruth:
     key_visible: jax.Array  # ()   stage 5
     doors_visible: jax.Array  # ()   stage 5
     t: jax.Array  # ()
+    dots_pos: jax.Array  # (n_dots, 2) free dots (H5 test); (0, 2) if none
 
 
 def ground_truth(state: EnvState) -> GroundTruth:
@@ -80,4 +92,5 @@ def ground_truth(state: EnvState) -> GroundTruth:
         key_visible=false,
         doors_visible=false,
         t=state.t,
+        dots_pos=state.dots_pos,
     )

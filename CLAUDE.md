@@ -52,7 +52,7 @@ uv run pytest                             # tests
 uv run python -m third_brain.train --help # training CLI (tyro)
 uv run python scripts/checks/<name>.py    # theory checks (s1_shell … s6_forgetting), figures -> docs/figures/checks/
 uv run python scripts/viz/watch_planner.py --planner cem --scenario wall   # watch a planner (GIF)
-uv run python scripts/viz/view_episodes.py            # watch the environment / data (GIF + coverage)
+uv run python scripts/viz/view_episodes.py            # watch the environment / data (GIF + coverage); --n-dots 4 for H5
 uv run python scripts/bench_data.py                   # data generation speed
 uv run python scripts/viz/inspect_encoder.py experiments/<run>   # plots for a trained run
 uv run python scripts/sweep_lambda.py                 # λ sweep: Gaussianity vs readout vs geometry
@@ -97,4 +97,5 @@ uv run python scripts/viz/watch_latent_planner.py experiments/<run>  # watch ima
 - **M1 done** (2026-11-20), pending one GPU timing: stage-1 env + data generation (`env/`, `data/`), 63 tests pass. `scripts/viz/view_episodes.py` shows episodes and coverage; `scripts/bench_data.py` times generation (10k episodes: 23 s on CPU; GPU target "seconds", run on the owner's laptop).
 - **M2 closed** (2026-11-20; criteria not jointly achievable in stage 1, see research-plan.md): encoder, residual MLP predictor, `train.py` (tyro), ridge probes, Gaussianity eval, `scripts/viz/inspect_encoder.py`; 74 tests. First CPU run (`experiments/2026-11-20-m2-cpu-check`) does not meet M2: linear R² 0.86/0.91 (5-NN 0.999), SIGReg 21 at N = 2048, and latent distance plateaus beyond ≈ 0.15 (theory-notes §10). Full GPU run (`experiments/2026-11-20-m2-stage1`): more Gaussian (SIGReg 7.5) but linear R² ≈ 0 and latent distance flat beyond ≈ 0.12, though 5-NN R² = 0.999. λ sweep done (`experiments/2026-11-20-sweep-lambda`): linear readout breaks between λ = 0.01 and 0.03; geometry poor at every λ. Working λ = 0.01. K × D grid (`experiments/2026-11-20-sweep-K-D`): K = 8 cuts 16-step error 30×; geometry tracks Gaussianity, not K; D = 8 kills linear readout.
 - **M3 done** (2026-11-20; GPU run `experiments/2026-11-20-m3-planning` confirms the CPU check): `planning/latent.py`, `scripts/eval_planning.py`, `scripts/viz/watch_latent_planner.py`. Model λ = 0.01, K = 8, D = 64: the failure is cost geometry, not model error (probe-oracle 100% at every H); latent planner 0.43 / 0.58 / 0.98 / 1.00 at H = 4 / 8 / 16 / 32; longer H is less direct for all planners.
-- **Next:** H5 test (moving dots in stage 1), then M4 (predictor variants, stage 2).
+- **H5 ready** (2026-11-20): free moving dots in stage 1 (`n_dots`), dot-position probes, `--dots` axis in `scripts/sweep.py`; 92 tests. GPU sweep pending.
+- **Next:** read the H5 sweep, then M4 (predictor variants, stage 2).

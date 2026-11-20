@@ -30,8 +30,14 @@ def grid_frames(params: EnvParams, grid: int = 25) -> tuple[np.ndarray, np.ndarr
     xs = np.linspace(lo, hi, grid)
     pos = np.stack(np.meshgrid(xs, xs), -1).reshape(-1, 2)  # x fastest
 
+    # Free dots (if any) are frozen at fixed positions, so only the agent varies across the grid.
+    dots = jax.random.uniform(jax.random.key(0), (params.n_dots, 2), minval=params.dot_radius,
+                              maxval=1 - params.dot_radius)
+
     def frame(p):
-        return render(EnvState(agent_pos=p, agent_vel=jnp.zeros(2), goal_pos=jnp.zeros(2), t=jnp.array(0)), params)
+        st = EnvState(agent_pos=p, agent_vel=jnp.zeros(2), goal_pos=jnp.zeros(2), t=jnp.array(0), dots_pos=dots,
+                      dots_vel=jnp.zeros_like(dots))
+        return render(st, params)
 
     return np.asarray(jax.vmap(frame)(jnp.asarray(pos, jnp.float32))), pos
 

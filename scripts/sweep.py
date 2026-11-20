@@ -1,8 +1,9 @@
-"""Grid sweep over λ (SIGReg weight) × K (prediction horizon) × D (latent size) × seeds.
+"""Grid sweep over λ (SIGReg weight) × K (prediction horizon) × D (latent size) × free dots × seeds.
 
     uv run python scripts/sweep.py                                  # default: K ∈ {1,4,8} × D ∈ {8,64}, λ = 0.01
     uv run python scripts/sweep.py --seeds 0 1 2
     uv run python scripts/sweep.py --horizons 1 8 --dims 64 --lams 0.003 0.01 0.03 --x lam
+    uv run python scripts/sweep.py --name h5-dots --dots 0 2 4 6 --lams 0.003 0.01 0.03 0.1 --horizons 1 --dims 64 --x lam   # H5
     uv run python scripts/sweep.py --help
 
 Each run is a normal training run, nested in experiments/YYYY-MM-DD-<name>/
@@ -32,12 +33,12 @@ import numpy as np  # noqa: E402
 import tyro  # noqa: E402
 
 from third_brain import train  # noqa: E402
-from third_brain.configs import LossConfig, ModelConfig, OptimConfig, TrainConfig  # noqa: E402
+from third_brain.configs import DataConfig, LossConfig, ModelConfig, OptimConfig, TrainConfig  # noqa: E402
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent / "viz"))
 import inspect_encoder  # noqa: E402
 
-VARS = {"lam": "λ (SIGReg weight)", "K": "K (prediction horizon)", "D": "D (latent size)"}
+VARS = {"lam": "λ (SIGReg weight)", "K": "K (prediction horizon)", "D": "D (latent size)", "dots": "free dots"}
 
 
 @dataclasses.dataclass(frozen=True)
@@ -46,10 +47,11 @@ class Args:
     lams: tuple[float, ...] = (0.01,)
     horizons: tuple[int, ...] = (1, 4, 8)
     dims: tuple[int, ...] = (8, 64)
+    dots: tuple[int, ...] = (0,)  # free moving dots in stage 1 (H5)
     seeds: tuple[int, ...] = (0,)
     steps: int = 3000
     eval_every: int = 1000
-    x: Literal["lam", "K", "D"] = "K"  # x-axis of summary.png
+    x: Literal["lam", "K", "D", "dots"] = "K"  # x-axis of summary.png
     plots_per_run: bool = True
     out_root: pathlib.Path = pathlib.Path("experiments")
 
@@ -76,8 +78,9 @@ def summary_plot(results: list[dict], x: str, path: pathlib.Path) -> None:
 
     fig, axes = plt.subplots(1, 5, figsize=(24, 4.4))
     panels = [
-        (axes[0], [("pos_r2_x", "lin R² x", "-"), ("pos_r2_y", "lin R² y", "--"), ("knn_r2", "5-NN R²", ":")],
-         "is position readable?", (-0.1, 1.05)),
+        (axes[0], [("pos_r2_x", "lin R² x", "-"), ("pos_r2_y", "lin R² y", "--"), ("knn_r2", "5-NN R²", ":")]
+         + ([("dots_r2", "dots lin R²", "-.")] if any("dots_r2" in r for r in results) else []),
+         "is the agent's position readable? (dash-dot: dots)", (-0.1, 1.05)),
         (axes[1], [("sigreg", "SIGReg", "-"), ("axis_ep", "EP/coord", "--")], "how Gaussian? (null ≈ 1.05)", None),
         (axes[2], [("geo_rank_corr", "rank corr", "-"), ("geo_range90", "range90", "--")],
          "geometry for planning (linear enc.: 0.99 / 0.63)", (-0.1, 1.05)),
@@ -88,6 +91,8 @@ def summary_plot(results: list[dict], x: str, path: pathlib.Path) -> None:
         for gi, g in enumerate(groups):
             label_g = ", ".join(f"{o}={v:g}" for o, v in zip(others, g))
             for key, label, ls in keys:
+                if not all(key in r for r in results if tuple(r[o] for o in others) == g):
+                    continue
                 m, s = series(g, key)
                 ax.errorbar(xs, m, s, marker="o", ls=ls, capsize=3, color=colours(gi), label=f"{label} ({label_g})")
         ax.set_title(title, fontsize=10)
@@ -129,15 +134,16 @@ def main(args: Args) -> None:
     (sweep / "args.json").write_text(json.dumps({k: (str(v) if isinstance(v, pathlib.Path) else v)
                                                  for k, v in dataclasses.asdict(args).items()}, indent=2))
     results = []
-    for lam, K, D, seed in itertools.product(args.lams, args.horizons, args.dims, args.seeds):
-        cfg = TrainConfig(name=f"lam{lam:g}-K{K}-D{D}-s{seed}", seed=seed, loss=LossConfig(lam=lam, pred_horizon=K),
-                          model=ModelConfig(latent_dim=D), optim=OptimConfig(steps=args.steps),
+    for dots, lam, K, D, seed in itertools.product(args.dots, args.lams, args.horizons, args.dims, args.seeds):
+        cfg = TrainConfig(name=f"dots{dots}-lam{lam:g}-K{K}-D{D}-s{seed}", seed=seed,
+                          loss=LossConfig(lam=lam, pred_horizon=K), model=ModelConfig(latent_dim=D),
+                          data=DataConfig(n_dots=dots), optim=OptimConfig(steps=args.steps),
                           eval_every=args.eval_every, out_root=sweep)
-        print(f"\n=== λ = {lam:g}, K = {K}, D = {D}, seed {seed} ===")
+        print(f"\n=== dots = {dots}, λ = {lam:g}, K = {K}, D = {D}, seed {seed} ===")
         run = train.main(cfg)
         if args.plots_per_run:
             inspect_encoder.main(run)
-        results.append({"lam": lam, "K": K, "D": D, "seed": seed, "run": run.name, **final_eval(run)})
+        results.append({"lam": lam, "K": K, "D": D, "dots": dots, "seed": seed, "run": run.name, **final_eval(run)})
         with (sweep / "summary.jsonl").open("a") as f:
             f.write(json.dumps(results[-1]) + "\n")
         summary_plot(results, args.x, sweep / "summary.png")
@@ -146,17 +152,18 @@ def main(args: Args) -> None:
         return r["rollout_mse"][7] / r["rollout_copy"][7] if r.get("rollout_mse") else float("nan")
 
     rows = "\n".join(
-        f"| {r['lam']:g} | {r['K']} | {r['D']} | {r['seed']} | {r['pos_r2_x']:.2f} / {r['pos_r2_y']:.2f} | "
-        f"{r['knn_r2']:.3f} | {r['sigreg']:.2f} | {r['geo_rank_corr']:.2f} | {r['geo_range90']:.2f} | {roll8(r):.3f} |"
+        f"| {r['dots']} | {r['lam']:g} | {r['K']} | {r['D']} | {r['seed']} | {r['pos_r2_x']:.2f} / {r['pos_r2_y']:.2f} | "
+        f"{r['knn_r2']:.3f} | {r.get('dots_r2', float('nan')):.2f} | {r['sigreg']:.2f} | {r['geo_rank_corr']:.2f} | "
+        f"{r['geo_range90']:.2f} | {roll8(r):.3f} |"
         for r in results)
     (sweep / "README.md").write_text(
         f"# {args.name}\n\n"
         "**Hypothesis:** multi-step prediction (larger K) and/or a smaller latent (D) give long-range geometry "
         "(latent distance tracking physical distance) without losing linear readout. See research-plan.md, Queue.\n\n"
-        f"Steps {args.steps}; grid λ {list(args.lams)} × K {list(args.horizons)} × D {list(args.dims)} × "
+        f"Steps {args.steps}; grid dots {list(args.dots)} × λ {list(args.lams)} × K {list(args.horizons)} × D {list(args.dims)} × "
         f"seeds {list(args.seeds)}. `summary.png`.\n\n"
-        "| λ | K | D | seed | linear R² x / y | 5-NN R² | SIGReg | geo rank corr | range90 | 8-step / copy |\n"
-        f"|---|---|---|---|---|---|---|---|---|---|\n{rows}\n\n"
+        "| dots | λ | K | D | seed | linear R² x / y | 5-NN R² | dots lin R² | SIGReg | geo rank corr | range90 | 8-step / copy |\n"
+        f"|---|---|---|---|---|---|---|---|---|---|---|---|\n{rows}\n\n"
         "References: linear encoder rank corr ≈ 0.99, range90 ≈ 0.63; hash-like ≈ 0.00, ≈ 0.08. "
         f"SIGReg Gaussian null {results[0]['sigreg_null']:.2f}.\n\n**Conclusion:** (to fill in)\n")
     print(f"\nsweep done -> {sweep}")

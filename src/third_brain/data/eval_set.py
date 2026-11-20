@@ -30,11 +30,15 @@ EVAL_DIR = ROOT / "experiments" / "eval-sets"
 
 def _describe(params: EnvParams, policy: Any, seed: int, n: int, T: int) -> dict:
     policy_desc = {"type": type(policy).__name__, **dataclasses.asdict(policy)}
-    return {"params": dataclasses.asdict(params), "policy": policy_desc, "seed": seed, "n": n, "T": T}
+    p = dataclasses.asdict(params)
+    if not params.n_dots:  # sets cached before dots existed stay valid
+        p = {k: v for k, v in p.items() if k not in ("n_dots", "dot_radius", "dot_rho", "dot_sigma", "dot_colours")}
+    return {"params": p, "policy": policy_desc, "seed": seed, "n": n, "T": T}
 
 
 def eval_set_path(params: EnvParams, seed: int, n: int, T: int, root: pathlib.Path = EVAL_DIR) -> pathlib.Path:
-    return root / f"stage{params.stage}-seed{seed}-n{n}-T{T}.npz"
+    dots = f"-dots{params.n_dots}" if params.n_dots else ""
+    return root / f"stage{params.stage}{dots}-seed{seed}-n{n}-T{T}.npz"
 
 
 def make_eval_set(params: EnvParams, policy: Any, seed: int, n: int, T: int | None = None):
@@ -54,7 +58,9 @@ def load_or_make_eval_set(params: EnvParams, policy: Any, seed: int = 12345, n: 
         if saved != meta_json:
             raise ValueError(f"{path} was made with different parameters; delete it or change the seed.")
         f = np.load(path)
-        gt = GroundTruth(**{k[3:]: f[k] for k in f.files if k.startswith("gt_")})
+        fields = {k[3:]: f[k] for k in f.files if k.startswith("gt_")}
+        fields.setdefault("dots_pos", np.zeros((*fields["t"].shape, 0, 2), np.float32))  # sets from before dots
+        gt = GroundTruth(**fields)
         return f["obs"], f["actions"], gt
     obs, actions, gt = make_eval_set(params, policy, seed, n, T)
     path.parent.mkdir(parents=True, exist_ok=True)

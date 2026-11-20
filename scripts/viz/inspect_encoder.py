@@ -84,7 +84,7 @@ def training_plot(run: pathlib.Path):
 def latent_plots(run: pathlib.Path):
     cfg = load_config(run)
     model = load_checkpoint(cfg, run / "checkpoint")
-    params = make_params(cfg.data.stage)
+    params = make_params(cfg.data.stage, n_dots=cfg.data.n_dots)
     obs, _, gt = load_or_make_eval_set(params, OUPolicy(r_agent=params.r_agent), cfg.data.eval_seed,
                                        cfg.data.eval_episodes)
     z_eval = encode_all(model.encoder, obs).reshape(-1, cfg.model.latent_dim)

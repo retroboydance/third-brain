@@ -6,6 +6,7 @@ Probes (fit on the first half of the eval episodes, scored on the second half):
   pos_r2        agent (x, y) from z_t                       M2 target: > 0.9
   vel_r2_single agent velocity from z_t alone               should be ≈ 0: one frame has no velocity
   vel_r2_pair   agent velocity from [z_{t−1}, z_t]          should be high: two frames do
+  dots_r2, dots_knn_r2   free dots' positions (if any) from z_t, linear / 5-NN: is the nuisance encoded?
   knn_r2        agent (x, y) from z_t by 5-nearest-neighbours: is the information there at all,
                 linearly or not? (3000 train / 2000 test frames)
 
@@ -119,6 +120,17 @@ def knn_r2(X_train, Y_train, X_test, Y_test, k: int = 5, n_train: int = 3000, n_
     return r2_score(Y_test[ite], Ya[nn].mean(1))
 
 
+def dots_probes(z, gt, tr, te) -> dict[str, float]:
+    dots = np.asarray(gt.dots_pos)  # (E, T+1, n, 2)
+    if dots.shape[2] == 0:
+        return {}
+    flat = lambda x: x.reshape(-1, x.shape[-1])  # noqa: E731
+    Y = dots.reshape(*dots.shape[:2], -1)  # (E, T+1, 2n)
+    lin = probe_r2(flat(z[tr]), flat(Y[tr]), flat(z[te]), flat(Y[te]))
+    knn = knn_r2(flat(z[tr]), flat(Y[tr]), flat(z[te]), flat(Y[te]))
+    return {"dots_r2": float(lin.mean()), "dots_knn_r2": float(knn.mean())}
+
+
 def evaluate(encoder, predictor, obs: np.ndarray, actions: np.ndarray, gt: Any, key: jax.Array,
              env_params=None) -> dict[str, Any]:
     z = encode_all(encoder, obs)  # (E, T+1, D)
@@ -142,6 +154,7 @@ def evaluate(encoder, predictor, obs: np.ndarray, actions: np.ndarray, gt: Any, 
         "vel_r2_single": float(vel_single.mean()),
         "vel_r2_pair": float(vel_pair.mean()),
         "knn_r2": float(knn.mean()),
+        **dots_probes(z, gt, tr, te),
         "pred_mse": float(np.mean((z_pred - z[:, 1:]) ** 2)),
         "copy_mse": float(np.mean((z[:, :-1] - z[:, 1:]) ** 2)),
         **rollout_errors(predictor, z, actions),

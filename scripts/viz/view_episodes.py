@@ -2,6 +2,7 @@
 
     uv run python scripts/viz/view_episodes.py                 # stage 1, 16 episodes
     uv run python scripts/viz/view_episodes.py --overlay       # mark ground-truth position on each frame
+    uv run python scripts/viz/view_episodes.py --n-dots 4      # with free moving dots (H5)
     uv run python scripts/viz/view_episodes.py --help
 
 Writes experiments/YYYY-MM-DD-view-stage<k>/ (never overwrites):
@@ -34,6 +35,7 @@ from third_brain.env import make_params  # noqa: E402
 @dataclasses.dataclass(frozen=True)
 class Args:
     stage: int = 1
+    n_dots: int = 0  # free moving dots (H5 test)
     seed: int = 0
     n_show: int = 16  # episodes in the GIF grid (square number)
     n_coverage: int = 1000  # episodes for the coverage maps
@@ -62,7 +64,7 @@ def episode_gif(obs, gt_pos, args, path):
                 px, py = x0 + gt_pos[k, t, 0] * S, y0 + (1 - gt_pos[k, t, 1]) * S
                 draw.line([(px - 3, py), (px + 3, py)], fill=(255, 40, 40))
                 draw.line([(px, py - 3), (px, py + 3)], fill=(255, 40, 40))
-        draw.text((pad, 3), f"t = {t:3d}   (64×64 frames, as the model sees them)", fill=(220, 220, 220))
+        draw.text((pad, 3), f"t = {t:3d}   (64x64 frames, as the model sees them)", fill=(220, 220, 220))
         frames.append(canvas)
     frames[0].save(path, save_all=True, append_images=frames[1:], duration=int(1000 / args.fps), loop=0)
 
@@ -119,7 +121,7 @@ def overview(obs, gt_pos, cov_pos, cov_stats, params, path):
 
 
 def main(args: Args) -> None:
-    params = make_params(args.stage)
+    params = make_params(args.stage, n_dots=args.n_dots)
     key = jax.random.key(args.seed)
     obs, actions, gt = rollout_batch(key, params, OUPolicy(r_agent=params.r_agent), None, args.n_show)
     obs, gt_pos = np.asarray(obs), np.asarray(gt.agent_pos)
@@ -135,7 +137,7 @@ def main(args: Args) -> None:
         cov_pos[name] = np.asarray(g.agent_pos)
         cov_stats[name] = coverage(cov_pos[name], params.r_agent)
 
-    base = f"{datetime.date.today():%Y-%m-%d}-view-stage{args.stage}"
+    base = f"{datetime.date.today():%Y-%m-%d}-view-stage{args.stage}" + (f"-dots{args.n_dots}" if args.n_dots else "")
     out, n = args.out_root / base, 2
     while out.exists():
         out, n = args.out_root / f"{base}-{n}", n + 1

@@ -1,7 +1,7 @@
 """Analytic rendering to (S, S, 3) uint8.
 
 Every pixel centre is tested against every shape (signed distance), and the
-layers are composited in a fixed order: background → walls → agent. Later
+layers are composited in a fixed order: background → walls → free dots → agent. Later
 stages add their layers in the spec's order (doors, key, ball, distractor,
 occluder).
 
@@ -62,6 +62,9 @@ def render_float(state: EnvState, params: EnvParams) -> jax.Array:
     img = jnp.broadcast_to(jnp.asarray(params.background, jnp.float32), (s, s, 3))
     for rect in params.walls:  # static tuple: unrolled
         img = over(img, params.wall_colour, coverage(rect_sd(xy, jnp.asarray(rect)), params))
+    for i in range(params.n_dots):  # static count: unrolled; drawn under the agent
+        colour = params.dot_colours[i % len(params.dot_colours)]
+        img = over(img, colour, coverage(disc_sd(xy, state.dots_pos[i], params.dot_radius), params))
     img = over(img, params.agent_colour, coverage(disc_sd(xy, state.agent_pos, params.r_agent), params))
     return img
 

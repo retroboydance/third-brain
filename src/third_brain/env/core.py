@@ -15,7 +15,7 @@ from typing import Any
 import jax
 import jax.numpy as jnp
 
-from third_brain.env.dynamics import move, overlaps_wall
+from third_brain.env.dynamics import move, move_dots, overlaps_wall
 from third_brain.env.render import render
 from third_brain.env.state import EnvParams, EnvState, ground_truth
 
@@ -36,22 +36,31 @@ def sample_free_position(key: jax.Array, params: EnvParams, n_tries: int = 32) -
 
 
 def reset(key: jax.Array, params: EnvParams) -> tuple[EnvState, jax.Array]:
-    k_agent, k_goal = jax.random.split(key)
+    k_agent, k_goal = jax.random.split(key)  # unchanged from before dots existed: same seeds, same episodes
     state = EnvState(
         agent_pos=sample_free_position(k_agent, params),
         agent_vel=jnp.zeros(2, jnp.float32),
         goal_pos=sample_free_position(k_goal, params),
         t=jnp.array(0, jnp.int32),
     )
+    if params.n_dots:  # static
+        k_pos, k_vel = jax.random.split(jax.random.fold_in(key, 1))
+        r = params.dot_radius
+        state = state.replace(
+            dots_pos=jax.random.uniform(k_pos, (params.n_dots, 2), minval=r, maxval=1 - r),
+            dots_vel=params.dot_sigma * jax.random.normal(k_vel, (params.n_dots, 2)),
+        )
     return state, render(state, params)
 
 
 def step(key: jax.Array, state: EnvState, action: jax.Array, params: EnvParams) -> tuple[EnvState, jax.Array, Info]:
-    """`key` is unused in stage 1 (deterministic dynamics); later stages use it for
-    the distractor and flicker. Kept in the signature so callers don't change."""
-    del key
+    """`key` drives the free dots (if any) and, in later stages, the distractor and flicker.
+    The agent's own dynamics are deterministic."""
     pos, vel = move(state.agent_pos, action, params)
     state = state.replace(agent_pos=pos, agent_vel=vel, t=state.t + 1)
+    if params.n_dots:  # static
+        dp, dv = move_dots(key, state.dots_pos, state.dots_vel, params)
+        state = state.replace(dots_pos=dp, dots_vel=dv)
     info = {
         "gt": ground_truth(state),
         "success": jnp.linalg.norm(state.agent_pos - state.goal_pos) < params.goal_radius,

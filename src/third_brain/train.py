@@ -45,6 +45,11 @@ class WorldModel(nnx.Module):
         self.predictor = MLPPredictor(m.latent_dim, 2, m.pred_hidden, m.pred_depth, m.pred_residual, rngs=rngs)
 
 
+def env_params(cfg: TrainConfig):
+    """The environment a run was trained on."""
+    return make_params(cfg.data.stage, n_dots=cfg.data.n_dots)
+
+
 def make_optimizer(model: WorldModel, cfg: TrainConfig) -> nnx.Optimizer:
     o = cfg.optim
     warmup = min(o.warmup_steps, max(o.steps // 10, 1))  # short runs: warm up for 10% of the run
@@ -152,9 +157,9 @@ def m2_verdict(ev: dict) -> dict:
 def main(cfg: TrainConfig) -> pathlib.Path:
     out = new_run_dir(cfg)
     (out / "config.json").write_text(json.dumps(to_jsonable(dataclasses.asdict(cfg)), indent=2))
-    env_params = make_params(cfg.data.stage)
-    policy = OUPolicy(r_agent=env_params.r_agent)
-    eval_obs, eval_actions, eval_gt = load_or_make_eval_set(env_params, policy, cfg.data.eval_seed,
+    envp = env_params(cfg)
+    policy = OUPolicy(r_agent=envp.r_agent)
+    eval_obs, eval_actions, eval_gt = load_or_make_eval_set(envp, policy, cfg.data.eval_seed,
                                                             cfg.data.eval_episodes)
     print(f"devices: {jax.devices()}  ->  {out}")
 
@@ -162,12 +167,12 @@ def main(cfg: TrainConfig) -> pathlib.Path:
     key, k_init = jax.random.split(key)
     model = WorldModel(cfg, rngs=nnx.Rngs(k_init))
     optimizer = make_optimizer(model, cfg)
-    step = make_train_step(cfg, env_params, policy)
+    step = make_train_step(cfg, envp, policy)
     log = (out / "metrics.jsonl").open("w")
 
     def run_eval(i):
         ev = evaluate(model.encoder, model.predictor, eval_obs, eval_actions, eval_gt, jax.random.fold_in(key, 10**6 + i),
-                      env_params)
+                      envp)
         log.write(json.dumps({"step": i, "split": "eval", **ev}) + "\n")
         log.flush()
         print(f"  eval @ {i}: pos R² ({ev['pos_r2_x']:.3f}, {ev['pos_r2_y']:.3f})  vel R² single {ev['vel_r2_single']:.2f} "

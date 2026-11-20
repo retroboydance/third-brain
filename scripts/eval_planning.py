@@ -132,7 +132,7 @@ def make_plots(out: pathlib.Path, horizons, trained_K: int, n_episodes: int) -> 
 def main(args: Args) -> None:
     cfg = load_config(args.run)
     model = load_checkpoint(cfg, args.run / "checkpoint")
-    params = make_params(cfg.data.stage)
+    params = make_params(cfg.data.stage, n_dots=cfg.data.n_dots)
     obs, _, gt = load_or_make_eval_set(params, OUPolicy(r_agent=params.r_agent), cfg.data.eval_seed,
                                        cfg.data.eval_episodes)
     z = encode_all(model.encoder, obs).reshape(-1, cfg.model.latent_dim)

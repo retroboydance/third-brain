@@ -6,6 +6,7 @@ Newest first within each section. Each entry has the decision and the reason.
 
 | Decision | Reason |
 |---|---|
+| Free dots for H5: `EnvParams.n_dots`, AR(1) velocity, reflecting, under the agent; `n_dots = 0` bit-identical to before | Tests whether more independent factors ease the SIGReg/geometry tension (research-plan H5) without touching earlier results |
 | Working λ = 0.01 for stage 1 (was 0.05) | λ sweep: linear readout collapses between 0.01 and 0.03; 0.01 keeps R² ≈ 0.98 with some Gaussian pressure. Re-tune per stage (H5) |
 | Residual one-step predictor ẑ = z + MLP([z, a]) by default | Plain MLP was worse than copying z_t after 100 steps (0.125 vs 0.060); with residual it beats copying by 7× (M2 run) |
 | **Open (M2 → M3):** latent distance plateaus beyond ≈ 0.15 arena units; linear position R² sits near its 3/π ceiling | theory-notes §10, experiments/2026-11-20-m2-cpu-check. Decide how to proceed before M3 (owner) |

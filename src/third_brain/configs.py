@@ -29,6 +29,7 @@ class LossConfig:
 @dataclasses.dataclass(frozen=True)
 class DataConfig:
     stage: int = 1
+    n_dots: int = 0  # free moving dots (H5 test); 0 = plain stage 1
     batch_episodes: int = 32  # B episodes per step, generated fresh on the fly
     seq_len: int = 16  # T steps per training episode (one-step prediction needs only pairs)
     eval_seed: int = 12345  # held-out eval set (data/eval_set.py)
