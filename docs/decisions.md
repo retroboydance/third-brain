@@ -6,7 +6,10 @@ Newest first within each section. Each entry has the decision and the reason.
 
 | Decision | Reason |
 |---|---|
-| Owner writes the planner (`planning/cem.py`, `planning/mppi.py`) | Owner's choice; Claude provides stubs, interface spec and tests only |
+| MPPI normalises cost gaps by std(c) before the softmax by default (`normalize_costs=True`, λ = 0.1) | With raw costs a fixed λ flattens the weights as the plan improves (ESS 3 → 133 of 256 on the toy problem) and refinement stalls; a unitless λ also survives changes in D and latent scale. Textbook version kept behind the flag |
+| Default cost `running_weight = 0.1` | Terminal-only cost makes MPC lag: the deadline moves back with every replan (docs/planning.md, Cost) |
+| Planners are pure JAX and model-agnostic: `rollout_fn(model, start, actions)` and `cost_fn(latents, actions, goal)` passed as static jit args | Planner testable without the world model; any predictor variant P0–P3 plugs in unchanged |
+| Claude writes the planner (`planning/`), with a guide in `docs/planning.md` (reverses the earlier "owner writes the planner") | Owner's request: planning is new to them; guidance on structure wanted |
 | Hardware: NVIDIA RTX 4070 Laptop (8 GB VRAM) → `jax[cuda12]` | Owner's machine. 8 GB is ample for 64×64 obs and D=64; set `XLA_PYTHON_CLIENT_PREALLOCATE=false` (JAX otherwise grabs 75% of VRAM up front) and size batches to fit |
 | Version control: git, initialised in repo root with `.gitignore` | Reproducibility; experiments and checkpoints excluded |
 | Latent size D = 64 | Small enough to iterate fast; large enough for shell concentration (theory-notes §1) |

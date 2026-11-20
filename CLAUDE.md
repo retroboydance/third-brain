@@ -15,6 +15,7 @@ The model lives in a small custom 2D environment ("key and door") with a known g
 | `docs/architecture.md` | Encoder, SIGReg, predictor variants, planner, probes, metrics |
 | `docs/theory-notes.md` | The maths, each claim tagged by status, with a numerical check |
 | `docs/decisions.md` | Decision log — check before changing stack, layout or conventions |
+| `docs/planning.md` | CEM and MPPI: structure, derivations, tuning, MPC loop |
 | `docs/references.md` | Papers and books |
 
 ## Stack
@@ -75,10 +76,11 @@ uv run python scripts/checks/<name>.py    # theory checks
 - I'm self-taught in ML, strong in code (R, Python, PyTorch, JAX, SQL) and use statistics daily. I'm building up proofs and derivations.
 - When introducing maths: give the intuition, the equation, and a short numerical check. Walk derivations step by step. Never "it can be shown".
 - Be candid when an idea doesn't hold up.
-- **I write the planner** (`planning/cem.py`, `planning/mppi.py`). Claude: provide stubs with docstrings (interface, shapes), a spec, and tests; don't implement the planning algorithms.
+- Planning is new to me. Claude wrote `planning/` (CEM, MPPI) with a guide in `docs/planning.md`; explain planner changes with the same intuition → equation → numerical check pattern.
 - Hardware: RTX 4070 Laptop, 8 GB VRAM. Run with `XLA_PYTHON_CLIENT_PREALLOCATE=false`; keep batch sizes within 8 GB.
 
 ## Status
 
 - **Stage 0:** done. Docs written; all Stage 0 decisions confirmed in `docs/decisions.md` (2026-11-20); git initialised.
+- **Planner written early** (2026-11-20): `planning/` + 18 tests on a toy latent dynamics, tested with JAX 0.12.1 on CPU. Needs `pyproject.toml` (M0) before `uv run pytest` works here.
 - **Next:** M0 (repo setup + theory checks), then M1 (environment stage 1).

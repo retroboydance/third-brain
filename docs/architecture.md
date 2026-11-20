@@ -51,6 +51,7 @@ Prediction head h: an MLP for all variants, so only the recurrence differs.
 - **CEM** over action sequences of horizon H: sample, roll out in latent space, score, refit a Gaussian over actions, repeat.
 - **Cost:** `‖ẑ_H − z_goal‖²` plus a small sum over intermediate steps; `z_goal = f_θ(goal image)`.
 - MPPI as an alternative. Execute the first action(s), replan (MPC).
+- Implementation, derivations and tuning: `docs/planning.md`.
 
 ## Probes (evaluation only)
 
