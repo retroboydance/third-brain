@@ -15,7 +15,7 @@ from typing import Any
 import jax
 import jax.numpy as jnp
 
-from third_brain.env.dynamics import move, move_dots, overlaps_wall
+from third_brain.env.dynamics import billiard_step, move, move_dots, overlaps_wall, place_apart
 from third_brain.env.render import render
 from third_brain.env.state import EnvParams, EnvState, ground_truth
 
@@ -46,10 +46,17 @@ def reset(key: jax.Array, params: EnvParams) -> tuple[EnvState, jax.Array]:
     if params.n_dots:  # static
         k_pos, k_vel = jax.random.split(jax.random.fold_in(key, 1))
         r = params.dot_radius
-        state = state.replace(
-            dots_pos=jax.random.uniform(k_pos, (params.n_dots, 2), minval=r, maxval=1 - r),
-            dots_vel=params.dot_sigma * jax.random.normal(k_vel, (params.n_dots, 2)),
-        )
+        if params.dot_motion == "billiard":  # non-overlapping, random directions, fixed speed
+            angle = jax.random.uniform(k_vel, (params.n_dots,), maxval=2 * jnp.pi)
+            state = state.replace(dots_pos=place_apart(k_pos, params.n_dots, r),
+                                  dots_vel=params.dot_speed * jnp.stack([jnp.cos(angle), jnp.sin(angle)], -1))
+        elif params.dot_motion == "random":
+            state = state.replace(
+                dots_pos=jax.random.uniform(k_pos, (params.n_dots, 2), minval=r, maxval=1 - r),
+                dots_vel=params.dot_sigma * jax.random.normal(k_vel, (params.n_dots, 2)),
+            )
+        else:
+            raise ValueError(f"unknown dot_motion {params.dot_motion!r}")
     return state, render(state, params)
 
 
@@ -59,7 +66,10 @@ def step(key: jax.Array, state: EnvState, action: jax.Array, params: EnvParams) 
     pos, vel = move(state.agent_pos, action, params)
     state = state.replace(agent_pos=pos, agent_vel=vel, t=state.t + 1)
     if params.n_dots:  # static
-        dp, dv = move_dots(key, state.dots_pos, state.dots_vel, params)
+        if params.dot_motion == "billiard":  # static
+            dp, dv = billiard_step(state.dots_pos, state.dots_vel, params)
+        else:
+            dp, dv = move_dots(key, state.dots_pos, state.dots_vel, params)
         state = state.replace(dots_pos=dp, dots_vel=dv)
     info = {
         "gt": ground_truth(state),

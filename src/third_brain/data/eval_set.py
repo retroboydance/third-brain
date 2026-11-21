@@ -32,12 +32,18 @@ def _describe(params: EnvParams, policy: Any, seed: int, n: int, T: int) -> dict
     policy_desc = {"type": type(policy).__name__, **dataclasses.asdict(policy)}
     p = dataclasses.asdict(params)
     if not params.n_dots:  # sets cached before dots existed stay valid
-        p = {k: v for k, v in p.items() if k not in ("n_dots", "dot_radius", "dot_rho", "dot_sigma", "dot_colours")}
+        p = {k: v for k, v in p.items() if not k.startswith(("n_dots", "dot_"))}
+    elif params.dot_motion == "random" and not params.dot_cue:  # sets cached before billiards existed stay valid
+        p = {k: v for k, v in p.items() if k not in ("dot_motion", "dot_speed", "dot_cue")}
     return {"params": p, "policy": policy_desc, "seed": seed, "n": n, "T": T}
 
 
 def eval_set_path(params: EnvParams, seed: int, n: int, T: int, root: pathlib.Path = EVAL_DIR) -> pathlib.Path:
     dots = f"-dots{params.n_dots}" if params.n_dots else ""
+    if params.n_dots and params.dot_motion != "random":
+        dots += f"-{params.dot_motion}"
+    if params.n_dots and params.dot_cue:
+        dots += "-cue"
     return root / f"stage{params.stage}{dots}-seed{seed}-n{n}-T{T}.npz"
 
 
@@ -61,6 +67,7 @@ def load_or_make_eval_set(params: EnvParams, policy: Any, seed: int = 12345, n: 
         f = np.load(path)
         fields = {k[3:]: f[k] for k in f.files if k.startswith("gt_")}
         fields.setdefault("dots_pos", np.zeros((*fields["t"].shape, 0, 2), np.float32))  # sets from before dots
+        fields.setdefault("dots_vel", np.zeros_like(fields["dots_pos"]))
         gt = GroundTruth(**fields)
         return f["obs"], f["actions"], gt
     obs, actions, gt = make_eval_set(params, policy, seed, n, T)

@@ -56,6 +56,8 @@ For evaluation and probes only, never for training losses.
 
 `make_params(1, n_dots=k)` adds k independently moving discs (radius 0.04, six distinct colours, none yellow), drawn under the agent. Velocity is AR(1) per component (ρ = 0.9, stationary std 0.6, so about the agent's speed); positions reflect elastically at the arena edges. They ignore the agent and the actions; their randomness comes from `step`'s key. Ground truth: `gt.dots_pos (k, 2)`, shape (0, 2) when k = 0.
 
+**Billiard dots** (`dot_motion="billiard"`): straight motion at speed `dot_speed` (0.6, i.e. 0.03 per step), elastic reflection at the edges, elastic collisions between equal-mass dots (velocity components along the line of centres exchanged). Pairs are resolved one at a time, which keeps total kinetic energy exact (to 1e-6 over 100 steps); resolving them simultaneously drifted by up to 62% when several touched. Individual speeds change in angled collisions; only the total energy is conserved. Start positions are non-overlapping. Deterministic given the start. **Direction cue** (`dot_cue=True`): a dim tail (45% brightness, radius 0.65 r) 1.5 r behind each dot, so a single frame shows its direction of motion; without it, velocity is invisible in one frame. Ground truth adds `dots_vel`.
+
 With `n_dots = 0`, everything is bit-identical to before the dots existed (checked: old and new code on the same CPU give identical eval sets), and cached eval sets stay valid. Eval sets with dots are cached as `stage1-dots<k>-seed…`.
 
 Note: the same seed on GPU and CPU differs in the last float32 bit (positions ≲ 3e-7, ~0.0002% of pixels by one grey level). Cached eval sets are the reference; don't compare a GPU-made set bit-for-bit with a CPU regeneration.

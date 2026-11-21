@@ -4,6 +4,7 @@
     uv run python scripts/sweep.py --seeds 0 1 2
     uv run python scripts/sweep.py --horizons 1 8 --dims 64 --lams 0.003 0.01 0.03 --x lam
     uv run python scripts/sweep.py --name h5-dots --dots 0 2 4 6 --lams 0.003 0.01 0.03 0.1 --horizons 1 --dims 64 --x lam   # H5
+    uv run python scripts/sweep.py --name h5-billiards --dot-motion billiard --cues False True --dots 0 4 ...         # H5 v2
     uv run python scripts/sweep.py --name h5-dots ... --resume experiments/2026-11-20-h5-dots   # continue a stopped sweep
     uv run python scripts/sweep.py --help
 
@@ -39,7 +40,8 @@ from third_brain.configs import DataConfig, LossConfig, ModelConfig, OptimConfig
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent / "viz"))
 import inspect_encoder  # noqa: E402
 
-VARS = {"lam": "λ (SIGReg weight)", "K": "K (prediction horizon)", "D": "D (latent size)", "dots": "free dots"}
+VARS = {"lam": "λ (SIGReg weight)", "K": "K (prediction horizon)", "D": "D (latent size)", "dots": "free dots",
+        "cue": "direction cue (0/1)"}
 
 
 @dataclasses.dataclass(frozen=True)
@@ -49,10 +51,12 @@ class Args:
     horizons: tuple[int, ...] = (1, 4, 8)
     dims: tuple[int, ...] = (8, 64)
     dots: tuple[int, ...] = (0,)  # free moving dots in stage 1 (H5)
+    dot_motion: Literal["random", "billiard"] = "random"
+    cues: tuple[bool, ...] = (False,)  # draw dots' direction of motion
     seeds: tuple[int, ...] = (0,)
     steps: int = 3000
     eval_every: int = 1000
-    x: Literal["lam", "K", "D", "dots"] = "K"  # x-axis of summary.png
+    x: Literal["lam", "K", "D", "dots", "cue"] = "K"  # x-axis of summary.png
     plots_per_run: bool = True
     out_root: pathlib.Path = pathlib.Path("experiments")
     resume: pathlib.Path | None = None  # existing sweep folder: skip finished runs, finish half-done ones
@@ -64,6 +68,9 @@ def final_eval(run: pathlib.Path) -> dict:
 
 
 def summary_plot(results: list[dict], x: str, path: pathlib.Path) -> None:
+    for r in results:  # runs summarised before an axis existed
+        r.setdefault("cue", 0)
+        r.setdefault("dots", 0)
     others = [v for v in VARS if v != x]
     groups = sorted({tuple(r[o] for o in others) for r in results})
     xs = sorted({r[x] for r in results})
@@ -81,7 +88,8 @@ def summary_plot(results: list[dict], x: str, path: pathlib.Path) -> None:
     fig, axes = plt.subplots(1, 5, figsize=(24, 4.4))
     panels = [
         (axes[0], [("pos_r2_x", "lin R² x", "-"), ("pos_r2_y", "lin R² y", "--"), ("knn_r2", "5-NN R²", ":")]
-         + ([("dots_r2", "dots lin R²", "-.")] if any("dots_r2" in r for r in results) else []),
+         + ([("dots_r2", "dots pos lin R²", "-.")] if any("dots_r2" in r for r in results) else [])
+        + ([("dots_vel_r2", "dots vel lin R²", (0, (1, 1)))] if any("dots_vel_r2" in r for r in results) else []),
          "is the agent's position readable? (dash-dot: dots)", (-0.1, 1.05)),
         (axes[1], [("sigreg", "SIGReg", "-"), ("axis_ep", "EP/coord", "--")], "how Gaussian? (null ≈ 1.05)", None),
         (axes[2], [("geo_rank_corr", "rank corr", "-"), ("geo_range90", "range90", "--")],
@@ -144,8 +152,12 @@ def main(args: Args) -> None:
                                                  for k, v in dataclasses.asdict(args).items()}, indent=2))
     results = list(done)
     summarised = {r["run"] for r in done}
-    for dots, lam, K, D, seed in itertools.product(args.dots, args.lams, args.horizons, args.dims, args.seeds):
-        name = f"dots{dots}-lam{lam:g}-K{K}-D{D}-s{seed}"
+    for cue, dots, lam, K, D, seed in itertools.product(args.cues, args.dots, args.lams, args.horizons, args.dims,
+                                                          args.seeds):
+        if dots == 0 and cue and False in args.cues:
+            continue  # no dots: the cue changes nothing, so don't run it twice
+        motion = "" if args.dot_motion == "random" else f"-{args.dot_motion}"
+        name = f"dots{dots}{motion}{'-cue' if cue else ''}-lam{lam:g}-K{K}-D{D}-s{seed}"
         existing = sorted(sweep.glob(f"*-{name}"))
         if any(e.name in summarised for e in existing):
             print(f"skip {name}: already done")
@@ -156,20 +168,22 @@ def main(args: Args) -> None:
             print(f"finish {name}: trained, adding plots and summary")
             if args.plots_per_run:
                 inspect_encoder.main(run)
-            results.append({"lam": lam, "K": K, "D": D, "dots": dots, "seed": seed, "run": run.name, **final_eval(run)})
+            results.append({"lam": lam, "K": K, "D": D, "dots": dots, "cue": int(cue), "seed": seed, "run": run.name,
+                            **final_eval(run)})
             with (sweep / "summary.jsonl").open("a") as f:
                 f.write(json.dumps(results[-1]) + "\n")
             summary_plot(results, args.x, sweep / "summary.png")
             continue
         cfg = TrainConfig(name=name, seed=seed,
                           loss=LossConfig(lam=lam, pred_horizon=K), model=ModelConfig(latent_dim=D),
-                          data=DataConfig(n_dots=dots), optim=OptimConfig(steps=args.steps),
+                          data=DataConfig(n_dots=dots, dot_motion=args.dot_motion, dot_cue=cue), optim=OptimConfig(steps=args.steps),
                           eval_every=args.eval_every, out_root=sweep)
-        print(f"\n=== dots = {dots}, λ = {lam:g}, K = {K}, D = {D}, seed {seed} ===")
+        print(f"\n=== dots = {dots} ({args.dot_motion}, cue {cue}), λ = {lam:g}, K = {K}, D = {D}, seed {seed} ===")
         run = train.main(cfg)
         if args.plots_per_run:
             inspect_encoder.main(run)
-        results.append({"lam": lam, "K": K, "D": D, "dots": dots, "seed": seed, "run": run.name, **final_eval(run)})
+        results.append({"lam": lam, "K": K, "D": D, "dots": dots, "cue": int(cue), "seed": seed, "run": run.name,
+                        **final_eval(run)})
         with (sweep / "summary.jsonl").open("a") as f:
             f.write(json.dumps(results[-1]) + "\n")
         summary_plot(results, args.x, sweep / "summary.png")
@@ -178,18 +192,20 @@ def main(args: Args) -> None:
         return r["rollout_mse"][7] / r["rollout_copy"][7] if r.get("rollout_mse") else float("nan")
 
     rows = "\n".join(
-        f"| {r['dots']} | {r['lam']:g} | {r['K']} | {r['D']} | {r['seed']} | {r['pos_r2_x']:.2f} / {r['pos_r2_y']:.2f} | "
-        f"{r['knn_r2']:.3f} | {r.get('dots_r2', float('nan')):.2f} | {r['sigreg']:.2f} | {r['geo_rank_corr']:.2f} | "
+        f"| {r['dots']} | {r.get('cue', 0)} | {r['lam']:g} | {r['K']} | {r['D']} | {r['seed']} | {r['pos_r2_x']:.2f} / {r['pos_r2_y']:.2f} | "
+        f"{r['knn_r2']:.3f} | {r.get('dots_r2', float('nan')):.2f} | {r.get('dots_vel_r2', float('nan')):.2f} | "
+        f"{r['sigreg']:.2f} | {r['geo_rank_corr']:.2f} | "
         f"{r['geo_range90']:.2f} | {roll8(r):.3f} |"
         for r in results)
     (sweep / "README.md").write_text(
         f"# {args.name}\n\n"
         "**Hypothesis:** multi-step prediction (larger K) and/or a smaller latent (D) give long-range geometry "
         "(latent distance tracking physical distance) without losing linear readout. See research-plan.md, Queue.\n\n"
-        f"Steps {args.steps}; grid dots {list(args.dots)} × λ {list(args.lams)} × K {list(args.horizons)} × D {list(args.dims)} × "
+        f"Steps {args.steps}; dots move: {args.dot_motion}; cues {list(args.cues)} × dots {list(args.dots)} × λ {list(args.lams)} × K {list(args.horizons)} × D {list(args.dims)} × "
         f"seeds {list(args.seeds)}. `summary.png`.\n\n"
-        "| dots | λ | K | D | seed | linear R² x / y | 5-NN R² | dots lin R² | SIGReg | geo rank corr | range90 | 8-step / copy |\n"
-        f"|---|---|---|---|---|---|---|---|---|---|---|---|\n{rows}\n\n"
+        "| dots | cue | λ | K | D | seed | linear R² x / y | 5-NN R² | dots pos lin R² | dots vel lin R² | SIGReg | geo rank corr | "
+        "range90 | 8-step / copy |\n"
+        f"|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n{rows}\n\n"
         "References: linear encoder rank corr ≈ 0.99, range90 ≈ 0.63; hash-like ≈ 0.00, ≈ 0.08. "
         f"SIGReg Gaussian null {results[0]['sigreg_null']:.2f}.\n\n**Conclusion:** (to fill in)\n")
     print(f"\nsweep done -> {sweep}")

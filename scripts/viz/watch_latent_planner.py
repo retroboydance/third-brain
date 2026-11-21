@@ -42,7 +42,7 @@ from third_brain.env import goal_observation, make_params, reset, step  # noqa: 
 from third_brain.planning import CEMConfig, cem_plan, shift_plan  # noqa: E402
 from third_brain.planning.latent import PlanningSuite, decode_positions, probe_to_pytree  # noqa: E402
 from third_brain.probes import encode_all, fit_ridge  # noqa: E402
-from third_brain.train import load_checkpoint, load_config  # noqa: E402
+from third_brain.train import env_params, load_checkpoint, load_config  # noqa: E402
 
 ORANGE, RED, BLUE, GREY = "#e8871e", "#c8102e", "#1f5fa8", "#c0c4c8"
 
@@ -177,7 +177,7 @@ def render_gif(args, frames, final, goal, reached, path):
 def main(args: Args) -> None:
     cfg = load_config(args.run)
     model = load_checkpoint(cfg, args.run / "checkpoint")
-    params = make_params(cfg.data.stage, n_dots=cfg.data.n_dots)
+    params = env_params(cfg)
     obs, _, gt = load_or_make_eval_set(params, OUPolicy(r_agent=params.r_agent), cfg.data.eval_seed,
                                        cfg.data.eval_episodes)
     z = encode_all(model.encoder, obs).reshape(-1, cfg.model.latent_dim)

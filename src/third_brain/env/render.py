@@ -64,6 +64,12 @@ def render_float(state: EnvState, params: EnvParams) -> jax.Array:
         img = over(img, params.wall_colour, coverage(rect_sd(xy, jnp.asarray(rect)), params))
     for i in range(params.n_dots):  # static count: unrolled; drawn under the agent
         colour = params.dot_colours[i % len(params.dot_colours)]
+        if params.dot_cue:  # dim tail behind the dot: one frame then shows its direction of motion
+            v = state.dots_vel[i]
+            back = -v / (jnp.linalg.norm(v) + 1e-8)
+            tail = state.dots_pos[i] + 1.5 * params.dot_radius * back  # sticks out ≈ 3 px behind the dot
+            dim = tuple(0.45 * c for c in colour)
+            img = over(img, dim, coverage(disc_sd(xy, tail, 0.65 * params.dot_radius), params))
         img = over(img, colour, coverage(disc_sd(xy, state.dots_pos[i], params.dot_radius), params))
     img = over(img, params.agent_colour, coverage(disc_sd(xy, state.agent_pos, params.r_agent), params))
     return img

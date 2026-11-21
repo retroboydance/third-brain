@@ -36,7 +36,7 @@ from third_brain.env import make_params  # noqa: E402
 from third_brain.planning import CEMConfig  # noqa: E402
 from third_brain.planning.latent import MODES, PlanningSuite, probe_to_pytree, summarise  # noqa: E402
 from third_brain.probes import encode_all, fit_ridge  # noqa: E402
-from third_brain.train import load_checkpoint, load_config  # noqa: E402
+from third_brain.train import env_params, load_checkpoint, load_config  # noqa: E402
 
 LABELS = {"latent": "latent cost (the method)", "probe": "probe cost (oracle: decoded position)",
           "true": "true dynamics + true distance (oracle)"}
@@ -132,7 +132,7 @@ def make_plots(out: pathlib.Path, horizons, trained_K: int, n_episodes: int) -> 
 def main(args: Args) -> None:
     cfg = load_config(args.run)
     model = load_checkpoint(cfg, args.run / "checkpoint")
-    params = make_params(cfg.data.stage, n_dots=cfg.data.n_dots)
+    params = env_params(cfg)
     obs, _, gt = load_or_make_eval_set(params, OUPolicy(r_agent=params.r_agent), cfg.data.eval_seed,
                                        cfg.data.eval_episodes)
     z = encode_all(model.encoder, obs).reshape(-1, cfg.model.latent_dim)

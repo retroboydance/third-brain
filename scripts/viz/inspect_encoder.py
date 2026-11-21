@@ -33,7 +33,7 @@ import numpy as np  # noqa: E402
 from third_brain.data import OUPolicy, load_or_make_eval_set  # noqa: E402
 from third_brain.env import make_params  # noqa: E402
 from third_brain.probes import encode_all, fit_ridge, grid_frames  # noqa: E402
-from third_brain.train import load_checkpoint, load_config  # noqa: E402
+from third_brain.train import env_params, load_checkpoint, load_config  # noqa: E402
 
 GRID = 25
 
@@ -74,7 +74,7 @@ def training_plot(run: pathlib.Path):
 def latent_plots(run: pathlib.Path):
     cfg = load_config(run)
     model = load_checkpoint(cfg, run / "checkpoint")
-    params = make_params(cfg.data.stage, n_dots=cfg.data.n_dots)
+    params = env_params(cfg)
     obs, _, gt = load_or_make_eval_set(params, OUPolicy(r_agent=params.r_agent), cfg.data.eval_seed,
                                        cfg.data.eval_episodes)
     z_eval = encode_all(model.encoder, obs).reshape(-1, cfg.model.latent_dim)

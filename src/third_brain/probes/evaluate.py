@@ -7,6 +7,7 @@ Probes (fit on the first half of the eval episodes, scored on the second half):
   vel_r2_single agent velocity from z_t alone               should be ≈ 0: one frame has no velocity
   vel_r2_pair   agent velocity from [z_{t−1}, z_t]          should be high: two frames do
   dots_r2, dots_knn_r2   free dots' positions (if any) from z_t, linear / 5-NN: is the nuisance encoded?
+  dots_vel_r2, dots_vel_knn_r2   and their velocities (billiards with a cue: visible in one frame)
   knn_r2        agent (x, y) from z_t by 5-nearest-neighbours: is the information there at all,
                 linearly or not? (3000 train / 2000 test frames)
 
@@ -128,7 +129,11 @@ def dots_probes(z, gt, tr, te) -> dict[str, float]:
     Y = dots.reshape(*dots.shape[:2], -1)  # (E, T+1, 2n)
     lin = probe_r2(flat(z[tr]), flat(Y[tr]), flat(z[te]), flat(Y[te]))
     knn = knn_r2(flat(z[tr]), flat(Y[tr]), flat(z[te]), flat(Y[te]))
-    return {"dots_r2": float(lin.mean()), "dots_knn_r2": float(knn.mean())}
+    V = np.asarray(gt.dots_vel).reshape(*dots.shape[:2], -1)
+    vlin = probe_r2(flat(z[tr]), flat(V[tr]), flat(z[te]), flat(V[te]))
+    vknn = knn_r2(flat(z[tr]), flat(V[tr]), flat(z[te]), flat(V[te]))
+    return {"dots_r2": float(lin.mean()), "dots_knn_r2": float(knn.mean()),
+            "dots_vel_r2": float(vlin.mean()), "dots_vel_knn_r2": float(vknn.mean())}
 
 
 def evaluate(encoder, predictor, obs: np.ndarray, actions: np.ndarray, gt: Any, key: jax.Array,

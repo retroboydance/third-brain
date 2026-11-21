@@ -1,0 +1,30 @@
+{
+  "name": "h5-dots",
+  "lams": [
+    0.003,
+    0.01,
+    0.03,
+    0.1
+  ],
+  "horizons": [
+    1
+  ],
+  "dims": [
+    64
+  ],
+  "dots": [
+    0,
+    2,
+    4,
+    6
+  ],
+  "seeds": [
+    0
+  ],
+  "steps": 3000,
+  "eval_every": 1000,
+  "x": "lam",
+  "plots_per_run": true,
+  "out_root": "experiments",
+  "resume": "experiments/2026-11-20-h5-dots"
+}
