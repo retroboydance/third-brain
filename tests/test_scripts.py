@@ -56,3 +56,9 @@ def test_m4_planning_script(tmp_path, monkeypatch):
         assert (out / f).exists(), f
     lines = (out / "metrics.jsonl").read_text().splitlines()
     assert len(lines) == 2 * (1 + 2 * 2)  # per k: true + 2 seeds × 2 modes
+    # --resume reuses every finished cell, so a second run computes nothing new
+    again = m4_planning.Args(variants=variants, models=("mlp",), horizons=(4,), replan=(1, 4), episodes=4, chunk=4,
+                             episode_len=8, n_samples=16, n_elites=4, n_iters=2, out_root=tmp_path / "out2", resume=out)
+    m4_planning.main(again)
+    rows = (next((tmp_path / "out2").iterdir()) / "metrics.jsonl").read_text().splitlines()
+    assert len(rows) == len(lines) and all("reused_from" in r for r in rows)

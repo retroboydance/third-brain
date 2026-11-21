@@ -135,3 +135,17 @@ def test_p3_selective_beta_per_dimension():
     assert beta.shape == (3, D)
     assert float(beta.min()) > 0 and float(beta.max()) < 1
     np.testing.assert_allclose(beta, 0.1, atol=0.05)  # initialised near β = 0.1
+
+
+def test_rotate_cg_matches_exact():
+    """Planning applies R(a) by conjugate gradients (models/predictors/recurrent.py, cayley_apply_cg)."""
+    from third_brain.models.predictors.recurrent import BeliefInvariant, cg_iters_for
+
+    for scale in (1.0, 6.0):  # trained-size rotations, and much larger ones
+        dyn = BeliefInvariant(16, 2, 32, 1, rot_scale=0.1 * scale, rngs=nnx.Rngs(0))
+        a = jax.random.uniform(jax.random.key(1), (64, 2), minval=-1, maxval=1)
+        b = jax.random.normal(jax.random.key(2), (64, 16))
+        exact = dyn.rotate(a, b)
+        dyn.rot_cg_iters = cg_iters_for(dyn.max_rotation_rate())
+        np.testing.assert_allclose(dyn.rotate(a, b), exact, atol=2e-5)
+        np.testing.assert_allclose(jnp.linalg.norm(dyn.rotate(a, b), axis=-1), jnp.linalg.norm(b, axis=-1), rtol=1e-5)

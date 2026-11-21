@@ -37,7 +37,6 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
 import tyro  # noqa: E402
-from flax import nnx  # noqa: E402
 
 from third_brain.data import OUPolicy, load_or_make_eval_set  # noqa: E402
 from third_brain.planning import CEMConfig  # noqa: E402
@@ -67,6 +66,19 @@ class Args:
     n_iters: int = 5
     seed: int = 1  # episode seed: same starts and goals for every model, H, k
     out_root: pathlib.Path = pathlib.Path("experiments")
+    resume: pathlib.Path | None = None  # earlier m4-planning folder: reuse its finished cells (same settings required)
+
+
+SAME = ("variants", "episodes", "episode_len", "n_samples", "n_elites", "n_iters", "seed")
+
+
+def load_previous(folder: pathlib.Path, args: Args) -> dict[tuple, dict]:
+    old = json.loads((folder / "config.json").read_text())
+    diff = [k for k in SAME if str(old[k]) != str(getattr(args, k))]
+    if diff:
+        raise SystemExit(f"--resume {folder}: settings differ ({diff}); results wouldn't be comparable")
+    rows = [json.loads(line) for line in (folder / "metrics.jsonl").read_text().splitlines() if line.strip()]
+    return {(r["model"], r["seed"], r["H"], r["k"], r["mode"]): r for r in rows}
 
 
 def find_runs(folder: pathlib.Path, models) -> dict[str, list[tuple[int, pathlib.Path]]]:
@@ -180,11 +192,18 @@ def main(args: Args) -> None:
     print(f"devices: {jax.devices()}  ->  {out}")
     rows: list[dict] = []
     log = (out / "metrics.jsonl").open("w")
+    previous = load_previous(args.resume, args) if args.resume else {}
 
     def record(row):
         rows.append(row)
         log.write(json.dumps(row) + "\n")
         log.flush()
+
+    def cached(model, seed, H, k, mode):
+        row = previous.get((model, seed, H, k, mode))
+        if row is not None:
+            record({**row, "reused_from": str(args.resume)})
+        return row is not None
 
     for model_name in args.models:
         loaded = []
@@ -202,13 +221,17 @@ def main(args: Args) -> None:
                 if k > H:
                     continue
                 cem = CEMConfig(horizon=H, n_samples=args.n_samples, n_elites=args.n_elites, n_iters=args.n_iters)
-                suite = PlanningSuite(loaded[0][1], loaded[0][3], cem, episode_len=args.episode_len, replan_every=k)
-                if ("true", H, k) not in {(r["model"], r["H"], r["k"]) for r in rows}:
+                rate = lambda x: getattr(getattr(x[1], "dynamics", None), "max_rotation_rate", lambda: 0.0)()  # noqa: E731
+                ref = max(loaded, key=rate)  # P3: build with the fastest-rotating seed, so CG iterations suffice for all
+                suite = PlanningSuite(ref[1], ref[3], cem, episode_len=args.episode_len, replan_every=k)
+                if ("true", H, k) not in {(r["model"], r["H"], r["k"]) for r in rows} and not cached("true", -1, H, k, "true"):
                     record({"model": "true", "seed": -1, "H": H, "k": k, "mode": "true",
                             **run_cell(suite, "true", args, None, loaded[0][3])})
                 for seed, model, probe, params in loaded:
-                    suite.state = nnx.split(model)[1]  # same graph for every seed: reuse the compiled episode
+                    suite.set_state(model)  # same graph for every seed: reuse the compiled episode
                     for mode in args.modes:
+                        if cached(model_name, seed, H, k, mode):
+                            continue
                         t0 = time.perf_counter()
                         row = {"model": model_name, "seed": seed, "H": H, "k": k, "mode": mode,
                                **run_cell(suite, mode, args, probe, params)}

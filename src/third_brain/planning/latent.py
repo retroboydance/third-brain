@@ -28,6 +28,7 @@ from flax import nnx
 from third_brain.env import EnvParams, goal_observation, reset, step
 from third_brain.env.dynamics import move
 from third_brain.models import encode_uint8
+from third_brain.models.predictors.recurrent import cg_iters_for
 from third_brain.planning.cem import CEMConfig, cem_plan
 from third_brain.planning.common import goal_cost
 
@@ -82,7 +83,15 @@ class PlanningSuite:
         if not 1 <= replan_every <= cem_cfg.horizon:
             raise ValueError(f"replan_every must be in [1, horizon = {cem_cfg.horizon}], got {replan_every}")
         self.belief = not hasattr(model, "predictor")
-        self.graphdef, self.state = nnx.split(model)
+        self.rot_cg_iters = 0
+        dyn = getattr(model, "dynamics", None)
+        if hasattr(dyn, "rot_cg_iters"):  # P3: apply R(a) by conjugate gradients, not a batched LU (≈ 40× faster)
+            self.rot_cg_iters = max(cg_iters_for(dyn.max_rotation_rate()), 8)
+            dyn.rot_cg_iters = self.rot_cg_iters
+            self.graphdef, self.state = nnx.split(model)
+            dyn.rot_cg_iters = 0  # leave the caller's model as it was
+        else:
+            self.graphdef, self.state = nnx.split(model)
         self.env_params, self.cem_cfg, self.k = env_params, cem_cfg, replan_every
         self.n_plans = -(-episode_len // replan_every)  # ceil: T is rounded up to a multiple of k
         self.T = self.n_plans * replan_every
@@ -129,6 +138,14 @@ class PlanningSuite:
         self._encode, self._filter, self._init_belief = encode, filter_step, init_belief
         self.model_rollout, self.true_rollout = model_rollout, true_rollout
         self._run = {m: jax.jit(functools.partial(self._episodes, m), static_argnames="n") for m in MODES}
+
+    def set_state(self, model: Any) -> None:
+        """Swap in another trained model with the same architecture (e.g. another seed) and
+        reuse the compiled episode functions."""
+        dyn = getattr(model, "dynamics", None)
+        if self.rot_cg_iters and cg_iters_for(dyn.max_rotation_rate()) > self.rot_cg_iters:
+            raise ValueError("this model's rotations need more CG iterations; build a new PlanningSuite for it")
+        self.state = nnx.split(model)[1]
 
     def plan_inputs(self, mode: Mode, state, probe, env_state, s, z, z_goal):
         """(rollout_fn, cost_fn, model, start, goal) for one planning call."""

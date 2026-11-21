@@ -6,6 +6,7 @@ Newest first within each section. Each entry has the decision and the reason.
 
 | Decision | Reason |
 |---|---|
+| Planning with P3 applies R(a)b by conjugate gradients on (I − A²)x = (I + A)²b (`cayley_apply_cg`), iterations from the bound κ = 1 + (Σ‖K_i‖)² (≥ 8); training keeps the exact solve | First B3 run: P3 cells took ≈ 40× longer than P0 (batched 64×64 LU per sample per step); CG uses shared GEMMs, matches the exact rollout to 2e-5 over 32 imagined steps |
 | Belief planning (B3): start = (s_t, z_t); the belief is filtered on every real frame during the episode; imagination is the same open loop as training (`ẑ ← predict(s, ẑ, a)`, `s ← update(s, ẑ, a)`). New `replan_every = k` executes k actions open loop per plan | Planner sees exactly the drift H1 measured (tested against `belief_multistep`). With k = 1, MPC corrects model error every step, so stage 1 may not separate models; k = 8 makes multi-step accuracy matter. k = 1 reproduces M3's episodes bit for bit |
 | P3 rotations via the Cayley transform instead of `expm` | Exactly orthogonal like `expm`, but one linear solve per sample instead of a matrix exponential; only rotations by exactly π are excluded |
 | Drift metrics (H1): 4 filtered frames, then 64 imagined steps; SIGReg + ‖ẑ‖/√D + open-loop error ÷ copy at k = 1…64, plus imagined ‖b̃‖ | SIGReg saturates for runaway latents (≈ 180 at N = 2048), so the norm is the necessary companion |
