@@ -1,0 +1,32 @@
+"""Run the plotting scripts end to end on a tiny trained model, with and without free dots.
+(The H5 sweep crashed in inspect_encoder with dots; this would have caught it.)"""
+
+import pathlib
+import sys
+
+import pytest
+
+import third_brain.data.eval_set as eval_set
+from third_brain import train
+from third_brain.configs import DataConfig, LossConfig, ModelConfig, OptimConfig, TrainConfig
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts" / "viz"))
+import inspect_encoder  # noqa: E402
+
+
+@pytest.mark.parametrize("n_dots", [0, 2])
+def test_train_then_inspect(tmp_path, monkeypatch, n_dots):
+    monkeypatch.setattr(eval_set, "EVAL_DIR", tmp_path / "eval-sets")
+    cfg = TrainConfig(
+        name=f"tiny-dots{n_dots}", out_root=tmp_path, eval_every=10_000, log_every=1,
+        model=ModelConfig(latent_dim=8, channels=(4, 4, 8, 8), pred_hidden=16),
+        loss=LossConfig(num_slices=8, pred_horizon=2),
+        data=DataConfig(n_dots=n_dots, batch_episodes=2, seq_len=4, eval_episodes=4),
+        optim=OptimConfig(steps=2, warmup_steps=1),
+    )
+    run = train.main(cfg)
+    inspect_encoder.main(run)
+    for f in ("training.png", "latent_map.png", "neurons.png", "distance.png", "README.md"):
+        assert (run / f).exists(), f
+    assert not (ROOT / "experiments" / "eval-sets" / f"stage1-dots{n_dots}-seed12345-n4-T100.npz").exists()

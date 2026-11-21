@@ -4,6 +4,7 @@
     uv run python scripts/sweep.py --seeds 0 1 2
     uv run python scripts/sweep.py --horizons 1 8 --dims 64 --lams 0.003 0.01 0.03 --x lam
     uv run python scripts/sweep.py --name h5-dots --dots 0 2 4 6 --lams 0.003 0.01 0.03 0.1 --horizons 1 --dims 64 --x lam   # H5
+    uv run python scripts/sweep.py --name h5-dots ... --resume experiments/2026-11-20-h5-dots   # continue a stopped sweep
     uv run python scripts/sweep.py --help
 
 Each run is a normal training run, nested in experiments/YYYY-MM-DD-<name>/
@@ -54,6 +55,7 @@ class Args:
     x: Literal["lam", "K", "D", "dots"] = "K"  # x-axis of summary.png
     plots_per_run: bool = True
     out_root: pathlib.Path = pathlib.Path("experiments")
+    resume: pathlib.Path | None = None  # existing sweep folder: skip finished runs, finish half-done ones
 
 
 def final_eval(run: pathlib.Path) -> dict:
@@ -126,16 +128,40 @@ def summary_plot(results: list[dict], x: str, path: pathlib.Path) -> None:
 
 
 def main(args: Args) -> None:
-    base = f"{datetime.date.today():%Y-%m-%d}-{args.name}"
-    sweep, n = args.out_root / base, 2
-    while sweep.exists():
-        sweep, n = args.out_root / f"{base}-{n}", n + 1
-    sweep.mkdir(parents=True)
+    if args.resume is not None:
+        sweep = args.resume
+        done = [json.loads(line) for line in (sweep / "summary.jsonl").read_text().splitlines()] \
+            if (sweep / "summary.jsonl").exists() else []
+        print(f"resuming {sweep}: {len(done)} runs already summarised")
+    else:
+        base = f"{datetime.date.today():%Y-%m-%d}-{args.name}"
+        sweep, n = args.out_root / base, 2
+        while sweep.exists():
+            sweep, n = args.out_root / f"{base}-{n}", n + 1
+        sweep.mkdir(parents=True)
+        done = []
     (sweep / "args.json").write_text(json.dumps({k: (str(v) if isinstance(v, pathlib.Path) else v)
                                                  for k, v in dataclasses.asdict(args).items()}, indent=2))
-    results = []
+    results = list(done)
+    summarised = {r["run"] for r in done}
     for dots, lam, K, D, seed in itertools.product(args.dots, args.lams, args.horizons, args.dims, args.seeds):
-        cfg = TrainConfig(name=f"dots{dots}-lam{lam:g}-K{K}-D{D}-s{seed}", seed=seed,
+        name = f"dots{dots}-lam{lam:g}-K{K}-D{D}-s{seed}"
+        existing = sorted(sweep.glob(f"*-{name}"))
+        if any(e.name in summarised for e in existing):
+            print(f"skip {name}: already done")
+            continue
+        finished = [e for e in existing if (e / "checkpoint").exists() and (e / "README.md").exists()]
+        if finished:  # trained, but the sweep stopped before its plots/summary
+            run = finished[-1]
+            print(f"finish {name}: trained, adding plots and summary")
+            if args.plots_per_run:
+                inspect_encoder.main(run)
+            results.append({"lam": lam, "K": K, "D": D, "dots": dots, "seed": seed, "run": run.name, **final_eval(run)})
+            with (sweep / "summary.jsonl").open("a") as f:
+                f.write(json.dumps(results[-1]) + "\n")
+            summary_plot(results, args.x, sweep / "summary.png")
+            continue
+        cfg = TrainConfig(name=name, seed=seed,
                           loss=LossConfig(lam=lam, pred_horizon=K), model=ModelConfig(latent_dim=D),
                           data=DataConfig(n_dots=dots), optim=OptimConfig(steps=args.steps),
                           eval_every=args.eval_every, out_root=sweep)

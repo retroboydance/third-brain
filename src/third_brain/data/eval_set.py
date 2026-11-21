@@ -48,8 +48,9 @@ def make_eval_set(params: EnvParams, policy: Any, seed: int, n: int, T: int | No
 
 
 def load_or_make_eval_set(params: EnvParams, policy: Any, seed: int = 12345, n: int = 256, T: int | None = None,
-                          root: pathlib.Path = EVAL_DIR):
+                          root: pathlib.Path | None = None):
     T = params.episode_len if T is None else T
+    root = EVAL_DIR if root is None else root  # read at call time, so tests can redirect it
     path = eval_set_path(params, seed, n, T, root)
     meta = _describe(params, policy, seed, n, T)
     meta_json = json.loads(json.dumps(meta))  # normalise tuples → lists for comparison

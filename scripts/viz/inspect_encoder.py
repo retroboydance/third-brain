@@ -31,21 +31,11 @@ import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
 
 from third_brain.data import OUPolicy, load_or_make_eval_set  # noqa: E402
-from third_brain.env import EnvState, make_params, render  # noqa: E402
-from third_brain.probes import encode_all, fit_ridge  # noqa: E402
+from third_brain.env import make_params  # noqa: E402
+from third_brain.probes import encode_all, fit_ridge, grid_frames  # noqa: E402
 from third_brain.train import load_checkpoint, load_config  # noqa: E402
 
 GRID = 25
-
-
-def grid_frames(params):
-    """Frames with the agent at a GRID × GRID lattice of positions. Returns (G², 64, 64, 3), (G², 2)."""
-    lo, hi = params.r_agent, 1 - params.r_agent
-    xs = np.linspace(lo, hi, GRID)
-    pos = np.stack(np.meshgrid(xs, xs), -1).reshape(-1, 2)  # (G², 2), x fastest
-    st = lambda p: EnvState(agent_pos=p, agent_vel=jnp.zeros(2), goal_pos=jnp.zeros(2), t=jnp.array(0))  # noqa: E731
-    frames = jax.vmap(lambda p: render(st(p), params))(jnp.asarray(pos, jnp.float32))
-    return np.asarray(frames), pos
 
 
 def training_plot(run: pathlib.Path):
@@ -90,7 +80,7 @@ def latent_plots(run: pathlib.Path):
     z_eval = encode_all(model.encoder, obs).reshape(-1, cfg.model.latent_dim)
     pos_eval = np.asarray(gt.agent_pos).reshape(-1, 2)
     probe = fit_ridge(z_eval, pos_eval)
-    frames, pos = grid_frames(params)
+    frames, pos = grid_frames(params, GRID)  # free dots (if any) frozen in place
     z_grid = encode_all(model.encoder, frames[None])[0]  # (G², D)
     pred = probe.predict(z_grid).reshape(GRID, GRID, 2)
 
