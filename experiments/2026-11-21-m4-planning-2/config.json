@@ -1,0 +1,30 @@
+{
+  "variants": "experiments/2026-11-21-m4-variants-2",
+  "models": [
+    "mlp",
+    "invariant",
+    "invariant-innov"
+  ],
+  "horizons": [
+    8,
+    16,
+    32
+  ],
+  "replan": [
+    1,
+    8
+  ],
+  "modes": [
+    "latent",
+    "probe"
+  ],
+  "episodes": 128,
+  "chunk": 64,
+  "episode_len": 60,
+  "n_samples": 256,
+  "n_elites": 32,
+  "n_iters": 5,
+  "seed": 1,
+  "out_root": "experiments",
+  "resume": "experiments/2026-11-21-m4-planning"
+}
