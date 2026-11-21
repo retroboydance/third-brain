@@ -29,7 +29,7 @@ from third_brain.env import EnvParams, goal_observation, reset, step
 from third_brain.env.dynamics import move
 from third_brain.models import encode_uint8
 from third_brain.planning.cem import CEMConfig, cem_plan
-from third_brain.planning.common import goal_cost, shift_plan
+from third_brain.planning.common import goal_cost
 
 Mode = Literal["latent", "probe", "true"]
 MODES: tuple[Mode, ...] = ("latent", "probe", "true")
@@ -60,26 +60,62 @@ def true_cost(positions, actions, goal):
 class PlanningSuite:
     """Everything needed to run MPC episodes with one trained model. Build once per
     (model, env params, CEM config): the jitted functions are created here, so they
-    compile once and are reused."""
+    compile once and are reused.
 
-    def __init__(self, model: Any, env_params: EnvParams, cem_cfg: CEMConfig, episode_len: int = 60):
-        if not hasattr(model, "predictor"):
-            raise NotImplementedError("planning with a belief-state model (dynamics != 'none') comes in M4 part B")
+    Works with both kinds of WorldModel:
+
+      memoryless (`model.predictor`)   start = z_t;          imagine ẑ ← f(ẑ, a)
+      belief     (`model.dynamics`)    start = (s_t, z_t);   imagine ẑ ← predict(s, ẑ, a), s ← update(s, ẑ, a)
+
+    For a belief model the episode keeps filtering on the real frames: after every
+    env step, s ← update(s, f(o), a), exactly as in training (filter_beliefs: s_{−1} = 0,
+    a_{−1} = 0). Imagination inside the planner is the same open loop as
+    belief_multistep, so the planner sees the drift that H1 measured.
+
+    replan_every = k: MPC replans every k env steps and executes the first k actions of
+    each plan open loop (k = 1 is ordinary MPC). Larger k leans harder on the model's
+    multi-step accuracy, since nothing corrects it for k steps.
+    """
+
+    def __init__(self, model: Any, env_params: EnvParams, cem_cfg: CEMConfig, episode_len: int = 60,
+                 replan_every: int = 1):
+        if not 1 <= replan_every <= cem_cfg.horizon:
+            raise ValueError(f"replan_every must be in [1, horizon = {cem_cfg.horizon}], got {replan_every}")
+        self.belief = not hasattr(model, "predictor")
         self.graphdef, self.state = nnx.split(model)
-        self.env_params, self.cem_cfg, self.T = env_params, cem_cfg, episode_len
-        graphdef = self.graphdef
+        self.env_params, self.cem_cfg, self.k = env_params, cem_cfg, replan_every
+        self.n_plans = -(-episode_len // replan_every)  # ceil: T is rounded up to a multiple of k
+        self.T = self.n_plans * replan_every
+        graphdef, belief = self.graphdef, self.belief
 
         def encode(state, obs):
             return encode_uint8(nnx.merge(graphdef, state).encoder, obs)
 
-        def model_rollout(state, z0, actions):  # (H, A) -> (H, D)
-            predictor = nnx.merge(graphdef, state).predictor
+        def filter_step(state, s, z, a):  # belief update on a real frame; identity for memoryless models
+            if not belief:
+                return s
+            return nnx.merge(graphdef, state).dynamics.update(s, z, a)
 
-            def body(z, a):
-                z = predictor(z, a)
-                return z, z
+        def init_belief(state):
+            if not belief:
+                return jnp.zeros(1)
+            return nnx.merge(graphdef, state).dynamics.init(())
 
-            return jax.lax.scan(body, z0, actions)[1]
+        def model_rollout(state, start, actions):  # (H, A) -> (H, D)
+            m = nnx.merge(graphdef, state)
+            if not belief:
+                def body(z, a):
+                    z = m.predictor(z, a)
+                    return z, z
+                return jax.lax.scan(body, start, actions)[1]
+
+            def body(carry, a):
+                s, z = carry
+                z = m.dynamics.predict(s, z, a)
+                s = m.dynamics.update(s, z, a)  # imagination: the prediction stands in for the frame
+                return (s, z), z
+
+            return jax.lax.scan(body, start, actions)[1]
 
         def true_rollout(_model, p0, actions):  # (H, A) -> (H, 2)
             def body(p, a):
@@ -89,38 +125,55 @@ class PlanningSuite:
             return jax.lax.scan(body, p0, actions)[1]
 
         self.encode = jax.jit(encode)
-        self._encode = encode
+        self.filter, self.init_belief = jax.jit(filter_step), jax.jit(init_belief)  # for step-by-step scripts
+        self._encode, self._filter, self._init_belief = encode, filter_step, init_belief
         self.model_rollout, self.true_rollout = model_rollout, true_rollout
         self._run = {m: jax.jit(functools.partial(self._episodes, m), static_argnames="n") for m in MODES}
 
-    def plan_inputs(self, mode: Mode, state, probe, env_state, obs, z_goal):
+    def plan_inputs(self, mode: Mode, state, probe, env_state, s, z, z_goal):
         """(rollout_fn, cost_fn, model, start, goal) for one planning call."""
+        start = (s, z) if self.belief else z
         if mode == "latent":
-            return self.model_rollout, latent_cost, state, self._encode(state, obs), {"z": z_goal}
+            return self.model_rollout, latent_cost, state, start, {"z": z_goal}
         if mode == "probe":
-            return self.model_rollout, probe_cost, state, self._encode(state, obs), {"probe": probe, "p": env_state.goal_pos}
+            return self.model_rollout, probe_cost, state, start, {"probe": probe, "p": env_state.goal_pos}
         return self.true_rollout, true_cost, None, env_state.agent_pos, {"p": env_state.goal_pos}
 
     def _episode(self, mode: Mode, key, state, probe):
         k_reset, k_loop = jax.random.split(key)
         env_state, obs = reset(k_reset, self.env_params)
         z_goal = self._encode(state, goal_observation(env_state, self.env_params))
+        z0 = self._encode(state, obs)
+        s0 = self._filter(state, self._init_belief(state), z0, jnp.zeros(self.cem_cfg.action_dim))
         plan0 = jnp.zeros((self.cem_cfg.horizon, self.cem_cfg.action_dim))
 
-        def body(carry, k):
-            env_state, obs, plan = carry
-            k_plan, k_step = jax.random.split(k)
-            rf, cf, model, start, goal = self.plan_inputs(mode, state, probe, env_state, obs, z_goal)
-            actions, _ = cem_plan(k_plan, self.cem_cfg, rf, cf, model, start, goal, plan)
-            new_state, new_obs, info = step(k_step, env_state, actions[0], self.env_params)
-            return (new_state, new_obs, shift_plan(actions)), (new_state.agent_pos, info["success"])
+        def act(carry, inp):  # one env step with a given action, then filter on the new frame
+            env_state, s, z = carry
+            a, k = inp
+            env_state, obs, info = step(k, env_state, a, self.env_params)
+            z = self._encode(state, obs)
+            s = self._filter(state, s, z, a)
+            return (env_state, s, z), (env_state.agent_pos, info["success"])
 
-        _, (pos, success) = jax.lax.scan(body, (env_state, obs, plan0), jax.random.split(k_loop, self.T))
-        pos = jnp.concatenate([env_state.agent_pos[None], pos])  # (T+1, 2)
+        def step_keys(k):  # k = 1 uses the key as is, so ordinary MPC matches M3's episodes exactly
+            return k[None] if self.k == 1 else jax.random.split(k, self.k)
+
+        def replan(carry, key):
+            env_state, s, z, plan = carry
+            k_plan, k_steps = jax.random.split(key)
+            rf, cf, model, start, goal = self.plan_inputs(mode, state, probe, env_state, s, z, z_goal)
+            actions, _ = cem_plan(k_plan, self.cem_cfg, rf, cf, model, start, goal, plan)  # (H, A)
+            (env_state, s, z), out = jax.lax.scan(act, (env_state, s, z),
+                                                  (actions[: self.k], step_keys(k_steps)))
+            plan = jnp.concatenate([actions[self.k:], jnp.zeros_like(actions[: self.k])])  # warm start
+            return (env_state, s, z, plan), out
+
+        _, (pos, success) = jax.lax.scan(replan, (env_state, s0, z0, plan0), jax.random.split(k_loop, self.n_plans))
+        pos = jnp.concatenate([env_state.agent_pos[None], pos.reshape(-1, 2)])  # (T+1, 2)
         return {
             "pos": pos,
             "goal": env_state.goal_pos,
-            "success": success,  # (T,)
+            "success": success.reshape(-1),  # (T,)
             "start_dist": jnp.linalg.norm(env_state.agent_pos - env_state.goal_pos),
         }
 

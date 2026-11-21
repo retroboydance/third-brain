@@ -30,3 +30,29 @@ def test_train_then_inspect(tmp_path, monkeypatch, n_dots):
     for f in ("training.png", "latent_map.png", "neurons.png", "distance.png", "README.md"):
         assert (run / f).exists(), f
     assert not (ROOT / "experiments" / "eval-sets" / f"stage1-dots{n_dots}-seed12345-n4-T100.npz").exists()
+
+
+def test_m4_planning_script(tmp_path, monkeypatch):
+    """Train two tiny belief models (two seeds), then run the B3 planning comparison on them."""
+    monkeypatch.setattr(eval_set, "EVAL_DIR", tmp_path / "eval-sets")
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import m4_planning
+
+    variants = tmp_path / "variants"
+    for seed in (0, 1):
+        cfg = TrainConfig(
+            name=f"mlp-s{seed}", seed=seed, out_root=variants, eval_every=10_000, log_every=1,
+            model=ModelConfig(latent_dim=8, channels=(4, 4, 8, 8), pred_hidden=16, dynamics="mlp", belief_dim=8),
+            loss=LossConfig(num_slices=8, pred_horizon=2),
+            data=DataConfig(batch_episodes=2, seq_len=4, eval_episodes=4),
+            optim=OptimConfig(steps=2, warmup_steps=1),
+        )
+        train.main(cfg)
+    m4_planning.main(m4_planning.Args(variants=variants, models=("mlp",), horizons=(4,), replan=(1, 4), episodes=4,
+                                      chunk=4, episode_len=8, n_samples=16, n_elites=4, n_iters=2,
+                                      out_root=tmp_path / "out"))
+    out = next((tmp_path / "out").iterdir())
+    for f in ("success.png", "final_dist.png", "README.md", "metrics.jsonl"):
+        assert (out / f).exists(), f
+    lines = (out / "metrics.jsonl").read_text().splitlines()
+    assert len(lines) == 2 * (1 + 2 * 2)  # per k: true + 2 seeds × 2 modes

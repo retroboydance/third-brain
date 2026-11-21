@@ -71,6 +71,8 @@ def run_episode(args, model, params, probe):
     state = suite.state
     env_state, obs = reset(jax.random.key(args.seed), params)
     z_goal = suite.encode(state, goal_observation(env_state, params))
+    z = suite.encode(state, obs)
+    s = suite.filter(state, suite.init_belief(state), z, jnp.zeros(2))  # belief models: filter on real frames
     batch_rollout = jax.jit(jax.vmap(jax.vmap(suite.model_rollout, in_axes=(None, None, 0)), in_axes=(None, None, 0)))
     batch_true = jax.jit(jax.vmap(jax.vmap(suite.true_rollout, in_axes=(None, None, 0)), in_axes=(None, None, 0)))
     plan = jnp.zeros((args.horizon, 2))
@@ -78,7 +80,7 @@ def run_episode(args, model, params, probe):
     frames = []
     for t in range(args.steps):
         key, k_plan, k_step = jax.random.split(key, 3)
-        rf, cf, m, start, goal = suite.plan_inputs(args.planner, state, probe, env_state, obs, z_goal)
+        rf, cf, m, start, goal = suite.plan_inputs(args.planner, state, probe, env_state, s, z, z_goal)
         actions, info = cem_plan(k_plan, cem, rf, cf, m, start, goal, plan)
         tr = info.trace
         if args.planner == "true":
@@ -95,6 +97,8 @@ def run_episode(args, model, params, probe):
                            costs=np.asarray(tr.costs), weights=np.asarray(tr.weights),
                            first_pred=first_pred, first_real=np.asarray(new_state.agent_pos)))
         env_state, obs, plan = new_state, new_obs, shift_plan(actions)
+        z = suite.encode(state, obs)
+        s = suite.filter(state, s, z, actions[0])
         if bool(step_info["success"]):
             break
     final = dict(obs=np.asarray(obs), pos=np.asarray(env_state.agent_pos))

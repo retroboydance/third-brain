@@ -51,3 +51,54 @@ def test_decode_positions():
              "W": jnp.array([[1.0, 0.0], [0.0, 1.0], [0.0, 0.0]])}
     z = jnp.array([[3.0, 5.0, 7.0]])
     np.testing.assert_allclose(decode_positions(z, probe), [[1.1, 2.2]])
+
+
+# --- belief-state models (M4 part B3) ---------------------------------------------------------
+
+import dataclasses  # noqa: E402
+
+import pytest  # noqa: E402
+
+from third_brain.models.predictors.belief import belief_multistep, filter_beliefs  # noqa: E402
+
+
+def belief_model(dynamics, p3_input="z"):
+    cfg = dataclasses.replace(CFG, model=dataclasses.replace(CFG.model, dynamics=dynamics, belief_dim=8,
+                                                             p3_input=p3_input))
+    return WorldModel(cfg, rngs=nnx.Rngs(0))
+
+
+@pytest.mark.parametrize("dynamics,p3_input", [("mlp", "z"), ("invariant", "innovation")])
+def test_belief_planning_shapes_and_same_episodes(dynamics, p3_input):
+    sut = PlanningSuite(belief_model(dynamics, p3_input), P, CEM, episode_len=12)
+    assert sut.belief
+    a = sut.run("latent", jax.random.key(1), 3)
+    b = sut.run("probe", jax.random.key(1), 3, PROBE)
+    ref = suite().run("latent", jax.random.key(1), 3)
+    assert a["pos"].shape == (3, 13, 2) and a["success"].shape == (3, 12)
+    assert np.isfinite(a["pos"]).all() and np.isfinite(b["pos"]).all()
+    np.testing.assert_array_equal(a["pos"][:, 0], ref["pos"][:, 0])  # same starts as the memoryless planner
+
+
+def test_belief_rollout_matches_training_imagination():
+    """The planner's imagined rollout is the same open loop as belief_multistep (what H1 measured)."""
+    model = belief_model("invariant", "innovation")
+    sut = PlanningSuite(model, P, CEM)
+    key = jax.random.key(3)
+    z = jax.random.normal(key, (1, 6, 8))  # (B, T+1, D)
+    acts = jax.random.uniform(jax.random.fold_in(key, 1), (1, 5, 2), minval=-1, maxval=1)
+    b = filter_beliefs(model.dynamics, z, acts)  # (1, 6, Db)
+    preds, _ = belief_multistep(model.dynamics, z, b, acts, horizon=5)  # start t = 0 only
+    mine = sut.model_rollout(sut.state, (b[0, 0], z[0, 0]), acts[0])  # (5, D)
+    np.testing.assert_allclose(mine, preds[0, 0], rtol=1e-5, atol=1e-5)
+
+
+def test_replan_every():
+    sut = PlanningSuite(belief_model("mlp"), P, CEM, episode_len=10, replan_every=4)
+    assert sut.T == 12 and sut.n_plans == 3  # rounded up to a multiple of k
+    out = sut.run("latent", jax.random.key(0), 2)
+    assert out["pos"].shape == (2, 13, 2)
+    true = PlanningSuite(belief_model("mlp"), P, CEM, episode_len=30, replan_every=4).run("true", jax.random.key(0), 8)
+    assert summarise(true, P.goal_radius)["reached"].mean() == 1.0  # open-loop chunks still solve it with true dynamics
+    with pytest.raises(ValueError):
+        PlanningSuite(belief_model("mlp"), P, CEM, replan_every=CEM.horizon + 1)

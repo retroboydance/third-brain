@@ -41,7 +41,7 @@ Implemented in `src/third_brain/losses/sigreg.py`, matching the reference librar
 - imagination: open-loop rollouts feed `ẑ` back into `g` in place of observations
 - loss: filter over the training sequence, then K-step open-loop error from every start
 
-Memory measure: dot velocity decoded from `b` (not visible in a frame without the cue, not implied by actions). Agent velocity is not a memory measure: `g` sees `a_{t−1}` and the agent's velocity ≈ `v_max · a_{t−1}` (an untrained belief already gives R² ≈ 0.97). Planning with beliefs: part B.
+Memory measure: dot velocity decoded from `b` (not visible in a frame without the cue, not implied by actions). Agent velocity is not a memory measure: `g` sees `a_{t−1}` and the agent's velocity ≈ `v_max · a_{t−1}` (an untrained belief already gives R² ≈ 0.97). Planning with beliefs: see Planner.
 
 ## Variants as implemented (M4 part B)
 
@@ -73,6 +73,7 @@ Prediction head h: an MLP for all variants, so only the recurrence differs.
 - **CEM** over action sequences of horizon H: sample, roll out in latent space, score, refit a Gaussian over actions, repeat.
 - **Cost:** `‖ẑ_H − z_goal‖²` plus a small sum over intermediate steps; `z_goal = f_θ(goal image)`.
 - MPPI as an alternative. Execute the first action(s), replan (MPC).
+- **Belief models** (`planning/latent.py`): the planner starts from (s_t, z_t), with s filtered on every real frame; imagined rollouts feed ẑ back into the belief, as in training. `replan_every = k` executes k actions open loop per plan (k = 1: ordinary MPC).
 - Implementation, derivations and tuning: `docs/planning.md`.
 
 ## Probes (evaluation only)
