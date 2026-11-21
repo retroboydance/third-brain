@@ -6,6 +6,7 @@ Newest first within each section. Each entry has the decision and the reason.
 
 | Decision | Reason |
 |---|---|
+| Avenue C (fair test of P3): stage 2, training windows T = 64 × 8 episodes vs the usual 16 × 32 (same frames per step, K = 4 unchanged); P0 vs P3 + innovation, 5 seeds | MLP recurrences' known weakness is backprop through long sequences, which T = 16 never exercises; holding frames per step fixed keeps compute and SIGReg batch size equal. Tests trainability over long windows, not memory (stage 2 needs none) |
 | Stage 2 = one dividing wall at x = 0.5 with a 0.25-wide doorway; moves stop at contact (bisection); data policy reflects off interior walls; planning goals in the other room | Simplest layout that forces a detour; contact avoids the agent stopping up to a step short of a wall; reflection cuts wall-pinning 14% → 2% at the cost of fewer room crossings (54% → 33% of episodes); other-room goals make every planning episode need the doorway |
 | Claude's VM runs use `UV_PROJECT_ENVIRONMENT=$HOME/.venv-vm` | Running `uv` in the VM on the shared folder rebuilt the project's `.venv` for the VM's Python, breaking the owner's environment (twice) |
 | Planning with P3 applies R(a)b by conjugate gradients on (I − A²)x = (I + A)²b (`cayley_apply_cg`), iterations from the bound κ = 1 + (Σ‖K_i‖)² (≥ 8); training keeps the exact solve | First B3 run: P3 cells took ≈ 40× longer than P0 (batched 64×64 LU per sample per step); CG uses shared GEMMs, matches the exact rollout to 2e-5 over 32 imagined steps |
