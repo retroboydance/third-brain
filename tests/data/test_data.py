@@ -91,3 +91,17 @@ def test_reflecting_ou_explores_more_without_pinning_to_edges():
     assert plain_edge > 0.35
     assert ou_edge < 0.15
     assert ou_cov > 1.6 * iid_cov
+
+
+def test_eval_set_backfills_dot_velocities(tmp_path):
+    """Caches written before dots_vel was logged get it filled in, frames untouched."""
+    p = make_params(1, n_dots=2, episode_len=6)
+    obs, actions, gt = load_or_make_eval_set(p, OUPolicy(), seed=3, n=2, root=tmp_path)
+    path = next(tmp_path.glob("*.npz"))
+    f = dict(np.load(path))
+    del f["gt_dots_vel"]  # simulate an old cache
+    np.savez_compressed(path, **f)
+    obs2, _, gt2 = load_or_make_eval_set(p, OUPolicy(), seed=3, n=2, root=tmp_path)
+    np.testing.assert_array_equal(obs2, obs)
+    np.testing.assert_allclose(gt2.dots_vel, gt.dots_vel, atol=1e-6)
+    assert "gt_dots_vel" in np.load(path).files

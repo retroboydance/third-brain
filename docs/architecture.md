@@ -32,6 +32,17 @@ Implemented in `src/third_brain/losses/sigreg.py`, matching the reference librar
 - **Prediction:** `L_pred = mean_k ‖ẑ_{t+k} − z_{t+k}‖²` over open-loop rollouts of k = 1..K steps. LeJEPA uses no stop-gradient or EMA teacher because SIGReg prevents collapse. Default: no stop-gradient; ablate it.
 - **Total:** `L = L_pred + λ · L_SIG`. Check the paper's exact weighting convention; λ is the main hyperparameter.
 
+## Belief state as implemented (M4 part A)
+
+`models/predictors/belief.py`, `ModelConfig.dynamics = "mlp"` (P0):
+
+- filter: `b_t = g(b_{t−1}, z_t, a_{t−1})`, `b_{−1} = 0`, `a_{−1} = 0`
+- predict: `ẑ_{t+1} = z_t + h(b_t, z_t, a_t)` (residual, as M2's predictor; with b ignored it *is* M2's predictor)
+- imagination: open-loop rollouts feed `ẑ` back into `g` in place of observations
+- loss: filter over the training sequence, then K-step open-loop error from every start
+
+Memory measure: dot velocity decoded from `b` (not visible in a frame without the cue, not implied by actions). Agent velocity is not a memory measure: `g` sees `a_{t−1}` and the agent's velocity ≈ `v_max · a_{t−1}` (an untrained belief already gives R² ≈ 0.97). Planning with beliefs: part B.
+
 ## Belief-transition variants
 
 | | Variant | Update | Preserves N(0, I)? |

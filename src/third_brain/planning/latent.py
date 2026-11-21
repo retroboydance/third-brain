@@ -63,6 +63,8 @@ class PlanningSuite:
     compile once and are reused."""
 
     def __init__(self, model: Any, env_params: EnvParams, cem_cfg: CEMConfig, episode_len: int = 60):
+        if not hasattr(model, "predictor"):
+            raise NotImplementedError("planning with a belief-state model (dynamics != 'none') comes in M4 part B")
         self.graphdef, self.state = nnx.split(model)
         self.env_params, self.cem_cfg, self.T = env_params, cem_cfg, episode_len
         graphdef = self.graphdef

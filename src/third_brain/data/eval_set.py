@@ -78,10 +78,21 @@ def load_or_make_eval_set(params: EnvParams, policy: Any, seed: int = 12345, n: 
             raise ValueError(f"{path} was made with different parameters; delete it or change the seed.")
         f = np.load(path)
         fields = {k[3:]: f[k] for k in f.files if k.startswith("gt_")}
+        obs, actions = f["obs"], f["actions"]
         fields.setdefault("dots_pos", np.zeros((*fields["t"].shape, 0, 2), np.float32))  # sets from before dots
-        fields.setdefault("dots_vel", np.zeros_like(fields["dots_pos"]))
+        if "dots_vel" not in fields:  # sets cached before dot velocities were logged
+            if params.n_dots:
+                # Backfill from a regeneration; frames stay the cached ones. Check it's the same episodes
+                # (positions agree up to float32 device differences, ~1e-7).
+                _, _, regen = make_eval_set(params, policy, seed, n, T)
+                if np.abs(regen.dots_pos - fields["dots_pos"]).max() > 1e-4:
+                    raise ValueError(f"{path}: regenerated episodes don't match the cache; delete it to rebuild")
+                fields["dots_vel"] = regen.dots_vel
+                np.savez_compressed(path, obs=obs, actions=actions, **{f"gt_{k}": v for k, v in fields.items()})
+            else:
+                fields["dots_vel"] = np.zeros_like(fields["dots_pos"])
         gt = GroundTruth(**fields)
-        return f["obs"], f["actions"], gt
+        return obs, actions, gt
     obs, actions, gt = make_eval_set(params, policy, seed, n, T)
     path.parent.mkdir(parents=True, exist_ok=True)
     gt_arrays = {f"gt_{f.name}": getattr(gt, f.name) for f in dataclasses.fields(gt)}

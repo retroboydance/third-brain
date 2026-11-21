@@ -32,17 +32,24 @@ from third_brain.configs import TrainConfig
 from third_brain.data import OUPolicy, load_or_make_eval_set, rollout_batch
 from third_brain.env import make_params
 from third_brain.losses import SIGRegConfig, multistep_loss, sigreg, total_loss
-from third_brain.models import Encoder, MLPPredictor, encode_uint8
+from third_brain.models import BeliefMLP, Encoder, MLPPredictor, encode_uint8
+from third_brain.models.predictors import belief_multistep_loss
 from third_brain.probes import evaluate
 
 
 class WorldModel(nnx.Module):
-    """Encoder f_θ and one-step predictor, trained jointly."""
+    """Encoder f_θ plus either a memoryless predictor (dynamics="none", attribute `predictor`) or a
+    belief-state model (dynamics="mlp", attribute `dynamics`), trained jointly."""
 
     def __init__(self, cfg: TrainConfig, *, rngs: nnx.Rngs):
         m = cfg.model
         self.encoder = Encoder(m.latent_dim, m.channels, rngs=rngs)
-        self.predictor = MLPPredictor(m.latent_dim, 2, m.pred_hidden, m.pred_depth, m.pred_residual, rngs=rngs)
+        if m.dynamics == "none":
+            self.predictor = MLPPredictor(m.latent_dim, 2, m.pred_hidden, m.pred_depth, m.pred_residual, rngs=rngs)
+        elif m.dynamics == "mlp":
+            self.dynamics = BeliefMLP(m.latent_dim, 2, m.belief_dim, m.pred_hidden, m.pred_depth, rngs=rngs)
+        else:
+            raise ValueError(f"unknown dynamics {m.dynamics!r}")
 
 
 def env_params(cfg: TrainConfig):
@@ -76,7 +83,10 @@ def make_train_step(cfg: TrainConfig, env_params, policy):
 
         def loss_fn(model):
             z = encode_uint8(model.encoder, obs)  # (B, T+1, D)
-            l_pred, per_k = multistep_loss(model.predictor, z, actions, K, cfg.loss.stop_grad_target)
+            if cfg.model.dynamics == "none":  # static
+                l_pred, per_k = multistep_loss(model.predictor, z, actions, K, cfg.loss.stop_grad_target)
+            else:
+                l_pred, per_k = belief_multistep_loss(model.dynamics, z, actions, K, cfg.loss.stop_grad_target)
             l_sig = sigreg(k_sig, z.reshape(-1, D), sig_cfg)
             return total_loss(l_pred, l_sig, cfg.loss.lam), (l_pred, per_k, l_sig, z)
 
@@ -173,8 +183,8 @@ def main(cfg: TrainConfig) -> pathlib.Path:
     log = (out / "metrics.jsonl").open("w")
 
     def run_eval(i):
-        ev = evaluate(model.encoder, model.predictor, eval_obs, eval_actions, eval_gt, jax.random.fold_in(key, 10**6 + i),
-                      envp)
+        ev = evaluate(model.encoder, getattr(model, "predictor", None), eval_obs, eval_actions, eval_gt,
+                      jax.random.fold_in(key, 10**6 + i), envp, dynamics=getattr(model, "dynamics", None))
         log.write(json.dumps({"step": i, "split": "eval", **ev}) + "\n")
         log.flush()
         print(f"  eval @ {i}: pos R² ({ev['pos_r2_x']:.3f}, {ev['pos_r2_y']:.3f})  vel R² single {ev['vel_r2_single']:.2f} "

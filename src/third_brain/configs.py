@@ -17,6 +17,8 @@ class ModelConfig:
     pred_hidden: int = 256
     pred_depth: int = 2
     pred_residual: bool = True  # ẑ = z + MLP([z, a])
+    dynamics: Literal["none", "mlp"] = "none"  # none: memoryless predictor (M2); mlp: belief state P0 (M4)
+    belief_dim: int = 64
 
 
 @dataclasses.dataclass(frozen=True)
