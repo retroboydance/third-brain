@@ -1,0 +1,47 @@
+{
+  "name": "dots4-billiard-lam0.01-K1-D64-s1",
+  "seed": 1,
+  "model": {
+    "latent_dim": 64,
+    "channels": [
+      32,
+      64,
+      128,
+      128
+    ],
+    "pred_hidden": 256,
+    "pred_depth": 2,
+    "pred_residual": true,
+    "dynamics": "none",
+    "belief_dim": 64
+  },
+  "loss": {
+    "lam": 0.01,
+    "pred_horizon": 1,
+    "num_slices": 256,
+    "stop_grad_target": false
+  },
+  "data": {
+    "stage": 1,
+    "n_dots": 4,
+    "dot_motion": "billiard",
+    "dot_cue": false,
+    "dot_speed": 0.6,
+    "dot_collide": true,
+    "dot_apart": false,
+    "batch_episodes": 32,
+    "seq_len": 16,
+    "eval_seed": 12345,
+    "eval_episodes": 64
+  },
+  "optim": {
+    "lr": 0.0005,
+    "weight_decay": 0.0005,
+    "warmup_steps": 200,
+    "steps": 1500,
+    "grad_clip": 1.0
+  },
+  "log_every": 50,
+  "eval_every": 100,
+  "out_root": "experiments/2026-11-21-k-trap"
+}

@@ -1,0 +1,31 @@
+{
+  "name": "k-trap",
+  "lams": [
+    0.01
+  ],
+  "horizons": [
+    1,
+    2,
+    4
+  ],
+  "dims": [
+    64
+  ],
+  "dots": [
+    4
+  ],
+  "dot_motion": "billiard",
+  "cues": [
+    false
+  ],
+  "seeds": [
+    0,
+    1
+  ],
+  "steps": 1500,
+  "eval_every": 100,
+  "x": "K",
+  "plots_per_run": true,
+  "out_root": "experiments",
+  "resume": null
+}

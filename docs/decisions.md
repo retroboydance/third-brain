@@ -6,6 +6,8 @@ Newest first within each section. Each entry has the decision and the reason.
 
 | Decision | Reason |
 |---|---|
+| Default prediction horizon K = 4 (was 1) | Billiard-dot trap: K = 1 trapped 2/5 seeds (+1 partly), K = 4 0/5 with tight cross-seed spread; also 30× better long rollouts (experiments/2026-11-21-k-trap-seeds). Earlier runs pass K explicitly and are unaffected |
+| GPU runs are close but not bit-identical across repeats; `XLA_FLAGS=--xla_gpu_deterministic_ops=true` for exact reproducibility | Seen in k-trap vs k-trap-seeds (SIGReg 16.5 vs 16.3) |
 | H5 v2: billiard dots with an optional direction cue; sweep cue on/off | Random dots were ignored (unpredictable from one frame). Billiards are predictable from one frame only with the cue: the pair tests the mechanism and gives H5 a fair test (owner's idea + cue) |
 | Free dots for H5: `EnvParams.n_dots`, AR(1) velocity, reflecting, under the agent; `n_dots = 0` bit-identical to before | Tests whether more independent factors ease the SIGReg/geometry tension (research-plan H5) without touching earlier results |
 | Working λ = 0.01 for stage 1 (was 0.05) | λ sweep: linear readout collapses between 0.01 and 0.03; 0.01 keeps R² ≈ 0.98 with some Gaussian pressure. Re-tune per stage (H5) |
