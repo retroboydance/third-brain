@@ -35,6 +35,8 @@ class LossConfig:
 @dataclasses.dataclass(frozen=True)
 class DataConfig:
     stage: int = 1
+    door_center: float = 0.5  # stage 2: doorway centre (y) in the dividing wall
+    door_width: float = 0.25  # stage 2: doorway width (agent diameter 0.1)
     n_dots: int = 0  # free moving dots (H5 test); 0 = plain stage 1
     dot_motion: Literal["random", "billiard"] = "random"
     dot_cue: bool = False  # draw each dot's direction of motion (a dim tail)

@@ -29,7 +29,7 @@ import numpy as np  # noqa: E402
 import tyro  # noqa: E402
 from PIL import Image, ImageDraw  # noqa: E402
 
-from third_brain.data import IIDPolicy, OUPolicy, rollout_batch  # noqa: E402
+from third_brain.data import default_policy, IIDPolicy, OUPolicy, rollout_batch  # noqa: E402
 from third_brain.env import make_params  # noqa: E402
 
 
@@ -126,12 +126,12 @@ def overview(obs, gt_pos, cov_pos, cov_stats, params, path):
 def main(args: Args) -> None:
     params = make_params(args.stage, n_dots=args.n_dots, dot_motion=args.dot_motion, dot_cue=args.dot_cue)
     key = jax.random.key(args.seed)
-    obs, actions, gt = rollout_batch(key, params, OUPolicy(r_agent=params.r_agent), None, args.n_show)
+    obs, actions, gt = rollout_batch(key, params, default_policy(params), None, args.n_show)
     obs, gt_pos = np.asarray(obs), np.asarray(gt.agent_pos)
 
     policies = {
-        "OU, reflecting (default)": OUPolicy(r_agent=params.r_agent),
-        "OU, no reflection": OUPolicy(r_agent=params.r_agent, reflect=False),
+        "OU, reflecting (default)": default_policy(params),
+        "OU, no reflection": OUPolicy(r_agent=params.r_agent, walls=params.walls, reflect=False),
         "i.i.d. uniform": IIDPolicy(),
     }
     cov_pos, cov_stats = {}, {}

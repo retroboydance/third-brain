@@ -17,6 +17,8 @@ import dataclasses
 import jax
 import jax.numpy as jnp
 
+from third_brain.env.dynamics import wall_contact_normals
+
 
 @dataclasses.dataclass(frozen=True)
 class OUPolicy:
@@ -32,7 +34,9 @@ class OUPolicy:
     reflect=True: when the agent touches the arena edge and u pushes outward,
     that component of u flips sign. Without it the agent spends ~47% of frames
     pinned at an edge, pushing uselessly (measured; docs/environment-spec.md).
-    Arena edges only; interior walls (stage 2) will need the same treatment.
+    Interior walls (`walls`, stage 2) get the same treatment: a component of u
+    pushing into a touched wall flips. Build with `default_policy(params)` so
+    r_agent and walls match the environment.
     """
 
     rho: float = 0.9
@@ -41,6 +45,7 @@ class OUPolicy:
     reflect: bool = True  # flip the push component when the agent touches the arena edge
     r_agent: float = 0.05  # used only by `reflect`; must match EnvParams.r_agent
     action_dim: int = 2
+    walls: tuple = ()  # used only by `reflect`; must match EnvParams.walls
 
     def init(self, key: jax.Array) -> jax.Array:
         return self.sigma * jax.random.normal(key, (self.action_dim,))
@@ -55,6 +60,11 @@ class OUPolicy:
             low = (p <= self.r_agent + 1e-4) & (carry < 0)
             high = (p >= 1 - self.r_agent - 1e-4) & (carry > 0)
             carry = jnp.where(low | high, -carry, carry)
+            if self.walls:  # static
+                walls = jnp.asarray(self.walls, jnp.float32).reshape(-1, 4)
+                n = wall_contact_normals(p, walls, self.r_agent)  # (W, 2), away from each touched wall
+                into = jnp.any((n * carry < 0) & (jnp.abs(n) > 1e-6), axis=0)  # (2,) pushing into a wall
+                carry = jnp.where(into, -carry, carry)
         a = jnp.clip(carry, -1.0, 1.0)
         a = jnp.where(jax.random.uniform(k_mix) < self.p_iid, jax.random.uniform(k_iid, (self.action_dim,), minval=-1.0, maxval=1.0), a)
         u = self.rho * carry + self.sigma * jnp.sqrt(1 - self.rho**2) * jax.random.normal(k_noise, (self.action_dim,))
@@ -72,3 +82,8 @@ class IIDPolicy:
 
     def act(self, key, carry, obs, state):
         return jax.random.uniform(key, (self.action_dim,), minval=-1.0, maxval=1.0), carry
+
+
+def default_policy(params) -> OUPolicy:
+    """The data-collection policy for an environment: reflecting OU with matching r_agent and walls."""
+    return OUPolicy(r_agent=params.r_agent, walls=params.walls)

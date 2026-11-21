@@ -3,6 +3,7 @@
     uv run python scripts/m4_variants.py                     # 7 models × 3000 steps, stage 1 (~25 min GPU)
     uv run python scripts/m4_variants.py --seeds 0 1 2
     uv run python scripts/m4_variants.py --models none invariant invariant-innov --steps 1000
+    uv run python scripts/m4_variants.py --stage 2 --models none mlp invariant-innov --seeds 0 1 2 3 4
     uv run python scripts/m4_variants.py --help
 
 Models (same encoder, prediction head, loss: λ = 0.01, K = 4):
@@ -55,6 +56,7 @@ COLOURS = dict(zip(MODELS, ["#888888", "#1f5fa8", "#2ca02c", "#9467bd", "#c8102e
 @dataclasses.dataclass(frozen=True)
 class Args:
     models: tuple[str, ...] = tuple(MODELS)
+    stage: int = 1  # 2: two rooms with a doorway (B4)
     n_dots: int = 0
     dot_motion: str = "random"
     lam: float = 0.01
@@ -83,7 +85,7 @@ def learned_p3(run):
 
 
 def main(args: Args) -> None:
-    base = f"{datetime.date.today():%Y-%m-%d}-m4-variants"
+    base = f"{datetime.date.today():%Y-%m-%d}-m4-variants" + (f"-stage{args.stage}" if args.stage != 1 else "")
     out, n = args.out_root / base, 2
     while out.exists():
         out, n = args.out_root / f"{base}-{n}", n + 1
@@ -93,7 +95,7 @@ def main(args: Args) -> None:
         for seed in args.seeds:
             cfg = TrainConfig(name=f"{name}-s{seed}", seed=seed, model=ModelConfig(**MODELS[name]),
                               loss=LossConfig(lam=args.lam, pred_horizon=args.horizon),
-                              data=DataConfig(n_dots=args.n_dots, dot_motion=args.dot_motion),
+                              data=DataConfig(stage=args.stage, n_dots=args.n_dots, dot_motion=args.dot_motion),
                               optim=OptimConfig(steps=args.steps), eval_every=args.eval_every, out_root=out)
             print(f"\n=== {name}, seed {seed} ===")
             run = train.main(cfg)
@@ -123,7 +125,7 @@ def main(args: Args) -> None:
         a.set_yscale("log")
         a.set_xlabel("imagined steps k")
         a.legend(fontsize=7)
-    fig.suptitle(f"M4 variants: drift in imagination (stage 1, {args.n_dots} dots, λ = {args.lam}, K = {args.horizon})",
+    fig.suptitle(f"M4 variants: drift in imagination (stage {args.stage}, {args.n_dots} dots, λ = {args.lam}, K = {args.horizon})",
                  fontsize=11)
     fig.tight_layout()
     fig.savefig(out / "drift.png", dpi=100)
@@ -146,7 +148,7 @@ def main(args: Args) -> None:
         "input should help P3 when latents are temporally correlated (theory-notes §5).\n\n"
         "Caveat: P3's guarantee is for the belief b given N(0, I) inputs. In imagination its input is the predicted ẑ "
         "from a residual head, so ẑ can drift and pull b̃ with it; compare the ẑ and b̃ norm columns.\n\n"
-        f"Stage 1, {args.n_dots} dots, λ = {args.lam}, K = {args.horizon}, {args.steps} steps, seeds {list(args.seeds)}. "
+        f"Stage {args.stage}, {args.n_dots} dots, λ = {args.lam}, K = {args.horizon}, {args.steps} steps, seeds {list(args.seeds)}. "
         f"Drift: 4 filtered frames, then 64 imagined steps. Real-latent SIGReg at the same N: "
         f"{results[0]['drift_sigreg_real']:.1f}. `drift.png`.\n\n"
         "| model | seed | agent lin R² | 1-step ÷ copy | 16-step ÷ copy | 64-step ÷ copy | SIGReg @64 | ‖ẑ‖/√D @64 | "

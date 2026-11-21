@@ -1,7 +1,7 @@
 """Agent dynamics: velocity control with axis-by-axis collision resolution.
 
     v = v_max · clip(a, −1, 1)
-    move along x; if that puts the disc inside a wall or outside the arena, undo the x move
+    move along x; if that puts the disc inside a wall, stop at contact (bisection); clip to the arena
     move along y; same for y
 
 Resolving one axis at a time is what lets the agent slide along a wall instead
@@ -35,8 +35,36 @@ def move(pos: jax.Array, action: jax.Array, params: EnvParams) -> tuple[jax.Arra
     for axis in range(2):  # Python loop over 2 axes: unrolled at trace time
         q = p.at[axis].add(delta[axis])
         q = q.at[axis].set(jnp.clip(q[axis], r, 1.0 - r))
-        p = jnp.where(overlaps_wall(q, walls, r), p, q)
+        if walls.shape[0]:  # static: stages with walls
+            p = _to_contact(p, q, walls, r)
+        else:
+            p = q
     return p, (p - pos) / params.dt
+
+
+def _to_contact(p: jax.Array, q: jax.Array, walls: jax.Array, r: float, iters: int = 10) -> jax.Array:
+    """Move from free p towards q; if q overlaps a wall, stop at the last free point (bisection on
+    the fraction of the move, to 2⁻¹⁰ of a step ≈ 5e-5). One step (≤ 0.05) is shorter than any
+    wall plus the agent's diameter (≥ 0.14), so the agent can't tunnel through a wall."""
+    def body(_, lohi):
+        lo, hi = lohi
+        mid = (lo + hi) / 2
+        blocked = overlaps_wall(p + mid * (q - p), walls, r)
+        return jnp.where(blocked, lo, mid), jnp.where(blocked, mid, hi)
+
+    lo, _ = jax.lax.fori_loop(0, iters, body, (jnp.array(0.0), jnp.array(1.0)))
+    return jnp.where(overlaps_wall(q, walls, r), p + lo * (q - p), q)
+
+
+def wall_contact_normals(p: jax.Array, walls: jax.Array, r: float, tol: float = 1e-3) -> jax.Array:
+    """(W, 2): for each wall the agent touches (gap ≤ tol), the vector from the wall's closest
+    point to p (points away from the wall); zeros for walls it doesn't touch."""
+    if walls.shape[0] == 0:
+        return jnp.zeros((0, 2))
+    closest = jnp.clip(p, walls[:, :2], walls[:, 2:])  # (W, 2)
+    n = p - closest
+    touching = jnp.linalg.norm(n, axis=-1, keepdims=True) <= r + tol
+    return jnp.where(touching, n, 0.0)
 
 
 def move_dots(key: jax.Array, pos: jax.Array, vel: jax.Array, params: EnvParams) -> tuple[jax.Array, jax.Array]:

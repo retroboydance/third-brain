@@ -62,3 +62,29 @@ def test_m4_planning_script(tmp_path, monkeypatch):
     m4_planning.main(again)
     rows = (next((tmp_path / "out2").iterdir()) / "metrics.jsonl").read_text().splitlines()
     assert len(rows) == len(lines) and all("reused_from" in r for r in rows)
+
+
+def test_stage2_train_inspect_and_plan(tmp_path, monkeypatch):
+    """Stage 2 end to end on a tiny model: training, encoder plots (walls in the grid), planning
+    with goals in the other room."""
+    monkeypatch.setattr(eval_set, "EVAL_DIR", tmp_path / "eval-sets")
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import m4_planning
+
+    variants = tmp_path / "variants"
+    cfg = TrainConfig(
+        name="mlp-s0", out_root=variants, eval_every=10_000, log_every=1,
+        model=ModelConfig(latent_dim=8, channels=(4, 4, 8, 8), pred_hidden=16, dynamics="mlp", belief_dim=8),
+        loss=LossConfig(num_slices=8, pred_horizon=2),
+        data=DataConfig(stage=2, batch_episodes=2, seq_len=4, eval_episodes=4),
+        optim=OptimConfig(steps=2, warmup_steps=1),
+    )
+    run = train.main(cfg)
+    inspect_encoder.main(run)
+    assert (run / "latent_map.png").exists()
+    m4_planning.main(m4_planning.Args(variants=variants, models=("mlp",), horizons=(4,), replan=(1,), episodes=4,
+                                      chunk=4, episode_len=6, n_samples=16, n_elites=4, n_iters=2,
+                                      out_root=tmp_path / "out"))
+    out = next((tmp_path / "out").iterdir())
+    assert out.name.endswith("m4-planning-stage2")
+    assert list((tmp_path / "eval-sets").glob("stage2-seed*.npz"))

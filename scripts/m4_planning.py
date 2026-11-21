@@ -2,6 +2,7 @@
 
     uv run python scripts/m4_planning.py experiments/2026-11-21-m4-variants-2
     uv run python scripts/m4_planning.py <variants dir> --models mlp invariant-innov --horizons 8 16 32 --replan 1 8
+    uv run python scripts/m4_planning.py <stage-2 variants dir> --models mlp invariant-innov --horizons 8 16 32 48
     uv run python scripts/m4_planning.py --help
 
 H1 (5 seeds) found a trade-off: P3 + innovation keeps imagined latents at the right
@@ -38,7 +39,7 @@ import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
 import tyro  # noqa: E402
 
-from third_brain.data import OUPolicy, load_or_make_eval_set  # noqa: E402
+from third_brain.data import default_policy, load_or_make_eval_set  # noqa: E402
 from third_brain.planning import CEMConfig  # noqa: E402
 from third_brain.planning.latent import PlanningSuite, probe_to_pytree, summarise  # noqa: E402
 from third_brain.probes import encode_all, fit_ridge  # noqa: E402
@@ -65,16 +66,17 @@ class Args:
     n_elites: int = 32
     n_iters: int = 5
     seed: int = 1  # episode seed: same starts and goals for every model, H, k
+    goal_mode: str = "auto"  # auto: "other_room" on stage 2 (start and goal on opposite sides of the wall), else "any"
     out_root: pathlib.Path = pathlib.Path("experiments")
     resume: pathlib.Path | None = None  # earlier m4-planning folder: reuse its finished cells (same settings required)
 
 
-SAME = ("variants", "episodes", "episode_len", "n_samples", "n_elites", "n_iters", "seed")
+SAME = ("variants", "episodes", "episode_len", "n_samples", "n_elites", "n_iters", "seed", "goal_mode")
 
 
 def load_previous(folder: pathlib.Path, args: Args) -> dict[tuple, dict]:
     old = json.loads((folder / "config.json").read_text())
-    diff = [k for k in SAME if str(old[k]) != str(getattr(args, k))]
+    diff = [k for k in SAME if str(old.get(k, "auto")) != str(getattr(args, k))]
     if diff:
         raise SystemExit(f"--resume {folder}: settings differ ({diff}); results wouldn't be comparable")
     rows = [json.loads(line) for line in (folder / "metrics.jsonl").read_text().splitlines() if line.strip()]
@@ -147,7 +149,8 @@ def write_readme(out: pathlib.Path, rows: list[dict], args: Args, runs) -> None:
     lines = [f"# M4 B3: planning with belief-state models (H3)\n",
              f"Models from `{args.variants}`: " + ", ".join(f"{LABELS.get(m, m)} × {len(runs[m])} seeds" for m in args.models)
              + f". CEM: {args.n_samples} samples, {args.n_elites} elites, {args.n_iters} iterations; "
-             f"{args.episodes} episodes (seed {args.seed}), T = {args.episode_len}, identical across models, H and k.\n",
+             f"{args.episodes} episodes (seed {args.seed}), T = {args.episode_len}, goals: {args.goal_mode} "
+             "(auto = other room on stage 2), identical across models, H and k.\n",
              "**Hypothesis (H3):** the model whose imagination stays on the N(0, I) manifold (P3 + innovation) plans "
              "better at long horizons and with open-loop execution (k > 1), where drift isn't corrected away; P0's "
              "better 16–32-step accuracy (H1) predicts the opposite.\n"]
@@ -182,7 +185,7 @@ def write_readme(out: pathlib.Path, rows: list[dict], args: Args, runs) -> None:
 
 def main(args: Args) -> None:
     runs = find_runs(args.variants, args.models)
-    base = f"{datetime.date.today():%Y-%m-%d}-m4-planning"
+    base = f"{datetime.date.today():%Y-%m-%d}-m4-planning" + (f"-stage{load_config(runs[args.models[0]][0][1]).data.stage}" if load_config(runs[args.models[0]][0][1]).data.stage != 1 else "")
     out, n = args.out_root / base, 2
     while out.exists():
         out, n = args.out_root / f"{base}-{n}", n + 1
@@ -211,11 +214,13 @@ def main(args: Args) -> None:
             cfg = load_config(d)
             model = load_checkpoint(cfg, d / "checkpoint")
             params = env_params(cfg)
-            obs, _, gt = load_or_make_eval_set(params, OUPolicy(r_agent=params.r_agent), cfg.data.eval_seed,
+            mode = args.goal_mode if args.goal_mode != "auto" else ("other_room" if params.stage == 2 else "any")
+            plan_params = dataclasses.replace(params, goal_mode=mode)  # goals don't affect the eval set
+            obs, _, gt = load_or_make_eval_set(params, default_policy(params), cfg.data.eval_seed,
                                                cfg.data.eval_episodes)
             z = encode_all(model.encoder, obs).reshape(-1, cfg.model.latent_dim)
             probe = probe_to_pytree(fit_ridge(z, np.asarray(gt.agent_pos).reshape(-1, 2)))  # oracle cost only
-            loaded.append((seed, model, probe, params))
+            loaded.append((seed, model, probe, plan_params))
         for H in args.horizons:
             for k in args.replan:
                 if k > H:

@@ -31,6 +31,7 @@ class EnvParams:
     episode_len: int = 100  # T
     walls: tuple[Rect, ...] = ()  # stage 1: none
     goal_radius: float = 0.08  # success if ‖agent − goal‖ < goal_radius (evaluation only)
+    goal_mode: str = "any"  # "any": uniform free position; "other_room": opposite side of x = 0.5 from the agent (stage 2)
     # free dots (H5 test): independent moving discs, unaffected by actions; 0 = none
     n_dots: int = 0
     dot_radius: float = 0.04

@@ -46,11 +46,19 @@ For evaluation and probes only, never for training losses.
 - **Coordinates:** y points up; image row 0 is the top. `plt.imshow(frame, extent=(0, 1, 0, 1))` lines up with plotted positions.
 - **Defaults (stage 1):** r_agent = 0.05 (≈ 3.2 px), v_max · dt = 0.05 per step (crossing the arena takes ≥ 18 steps), T = 100.
 - **Soft edges:** coverage = sigmoid(−signed distance / s), s = 0.5 px, so sub-pixel moves change the image. The rendered disc's area is πr² + π³s²/3 (a Sommerfeld expansion), 8% above πr² at these settings; tested.
-- **Walls** (collision and rendering) are already implemented generically; stage 1 has none. A wall in a test params checks "never inside a wall" and sliding.
+- **Walls** (collision and rendering) are implemented generically; stage 1 has none, stage 2 has the dividing wall (below).
 - **Ground truth** has every field for every stage; absent objects are zeros / False / −1, so all stages share one shape.
 - **`success`** = agent within `goal_radius` (0.08) of a goal sampled at reset. `goal_observation(state, params)` renders the goal image for planning (M3).
 - **Memory:** one episode = 1.24 MB of frames, so 10k episodes = 12.4 GB. `data.generate` yields chunks (default 1000 = 1.24 GB).
 - **Eval set:** `load_or_make_eval_set(params, policy, seed=12345, n=256)` caches to `experiments/eval-sets/` with a JSON sidecar, and refuses if the parameters differ.
+
+## Stage 2: two rooms (B4)
+
+`make_params(2, door_center=0.5, door_width=0.25)`: a vertical wall at x = 0.5 (thickness 0.04) with one doorway; the default leaves the doorway at y ∈ [0.375, 0.625], 2.5 agent diameters wide. Layouts: move or resize the doorway (`DataConfig.door_center`, `door_width`); a non-default layout gets its own eval-set cache (`stage2-walls<hash>-…`).
+
+- **Contact:** a move that would overlap a wall now stops at contact (bisection, ≈ 5e-5), instead of being undone (which left the agent up to a step short). Stage 1 has no walls and keeps the old code path: same seeds, identical episodes (tested).
+- **Policy:** `default_policy(params)` reflects the OU push off interior walls as well as arena edges. Measured (1000 episodes, T = 100): frames pinned against the wall 2% (vs 14% reflecting at arena edges only); but the doorway is found less often: 33% of episodes cross rooms (0.50 crossings each) vs 54% (0.82). Pinned agents slide along the wall into the doorway; reflected ones bounce away. Coverage stays near-uniform (KL 0.085). `experiments/2026-11-21-view-stage2`.
+- **Goals:** `goal_mode="other_room"` samples the goal on the opposite side of x = 0.5 from the agent, so every planning episode needs the doorway (used by `scripts/m4_planning.py` on stage 2). Goals are not part of eval sets.
 
 ## Free dots (H5 test, stage 1 add-on)
 

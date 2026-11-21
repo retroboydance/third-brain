@@ -29,7 +29,7 @@ import tyro
 from flax import nnx
 
 from third_brain.configs import TrainConfig
-from third_brain.data import OUPolicy, load_or_make_eval_set, rollout_batch
+from third_brain.data import default_policy, load_or_make_eval_set, rollout_batch
 from third_brain.env import make_params
 from third_brain.losses import SIGRegConfig, multistep_loss, sigreg, total_loss
 from third_brain.models import BeliefMLP, Encoder, MLPPredictor, encode_uint8
@@ -62,8 +62,9 @@ class WorldModel(nnx.Module):
 def env_params(cfg: TrainConfig):
     """The environment a run was trained on."""
     d = cfg.data
+    layout = {"door_center": d.door_center, "door_width": d.door_width} if d.stage == 2 else {}
     return make_params(d.stage, n_dots=d.n_dots, dot_motion=d.dot_motion, dot_cue=d.dot_cue, dot_speed=d.dot_speed,
-                       dot_collide=d.dot_collide, dot_apart=d.dot_apart)
+                       dot_collide=d.dot_collide, dot_apart=d.dot_apart, **layout)
 
 
 def make_optimizer(model: WorldModel, cfg: TrainConfig) -> nnx.Optimizer:
@@ -177,7 +178,7 @@ def main(cfg: TrainConfig) -> pathlib.Path:
     out = new_run_dir(cfg)
     (out / "config.json").write_text(json.dumps(to_jsonable(dataclasses.asdict(cfg)), indent=2))
     envp = env_params(cfg)
-    policy = OUPolicy(r_agent=envp.r_agent)
+    policy = default_policy(envp)
     eval_obs, eval_actions, eval_gt = load_or_make_eval_set(envp, policy, cfg.data.eval_seed,
                                                             cfg.data.eval_episodes)
     print(f"devices: {jax.devices()}  ->  {out}")

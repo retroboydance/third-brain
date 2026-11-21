@@ -30,7 +30,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
 
-from third_brain.data import OUPolicy, load_or_make_eval_set  # noqa: E402
+from third_brain.data import default_policy, load_or_make_eval_set  # noqa: E402
 from third_brain.env import make_params  # noqa: E402
 from third_brain.probes import encode_all, fit_ridge, grid_frames  # noqa: E402
 from third_brain.train import env_params, load_checkpoint, load_config  # noqa: E402
@@ -75,12 +75,12 @@ def latent_plots(run: pathlib.Path):
     cfg = load_config(run)
     model = load_checkpoint(cfg, run / "checkpoint")
     params = env_params(cfg)
-    obs, _, gt = load_or_make_eval_set(params, OUPolicy(r_agent=params.r_agent), cfg.data.eval_seed,
+    obs, _, gt = load_or_make_eval_set(params, default_policy(params), cfg.data.eval_seed,
                                        cfg.data.eval_episodes)
     z_eval = encode_all(model.encoder, obs).reshape(-1, cfg.model.latent_dim)
     pos_eval = np.asarray(gt.agent_pos).reshape(-1, 2)
     probe = fit_ridge(z_eval, pos_eval)
-    frames, pos = grid_frames(params, GRID)  # free dots (if any) frozen in place
+    frames, pos = grid_frames(params, GRID, drop_walls=False)  # free dots (if any) frozen in place; full lattice
     z_grid = encode_all(model.encoder, frames[None])[0]  # (G², D)
     pred = probe.predict(z_grid).reshape(GRID, GRID, 2)
 

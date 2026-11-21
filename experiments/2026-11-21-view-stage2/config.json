@@ -1,0 +1,96 @@
+{
+  "args": {
+    "stage": 2,
+    "n_dots": 0,
+    "dot_motion": "random",
+    "dot_cue": false,
+    "seed": 0,
+    "n_show": 16,
+    "n_coverage": 1000,
+    "scale": 3,
+    "fps": 15,
+    "overlay": false,
+    "out_root": "experiments"
+  },
+  "params": {
+    "stage": 2,
+    "image_size": 64,
+    "r_agent": 0.05,
+    "v_max": 1.0,
+    "dt": 0.05,
+    "episode_len": 100,
+    "walls": [
+      [
+        0.48,
+        0.0,
+        0.52,
+        0.375
+      ],
+      [
+        0.48,
+        0.625,
+        0.52,
+        1.0
+      ]
+    ],
+    "goal_radius": 0.08,
+    "goal_mode": "any",
+    "n_dots": 0,
+    "dot_radius": 0.04,
+    "dot_rho": 0.9,
+    "dot_sigma": 0.6,
+    "dot_motion": "random",
+    "dot_speed": 0.6,
+    "dot_cue": false,
+    "dot_collide": true,
+    "dot_apart": false,
+    "edge_px": 0.5,
+    "background": [
+      0.1,
+      0.1,
+      0.12
+    ],
+    "wall_colour": [
+      0.55,
+      0.55,
+      0.58
+    ],
+    "agent_colour": [
+      0.98,
+      0.76,
+      0.2
+    ],
+    "dot_colours": [
+      [
+        0.2,
+        0.8,
+        0.9
+      ],
+      [
+        0.9,
+        0.3,
+        0.8
+      ],
+      [
+        0.3,
+        0.85,
+        0.3
+      ],
+      [
+        0.9,
+        0.25,
+        0.2
+      ],
+      [
+        0.35,
+        0.45,
+        0.95
+      ],
+      [
+        0.9,
+        0.9,
+        0.9
+      ]
+    ]
+  }
+}

@@ -31,7 +31,7 @@ import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
 import tyro  # noqa: E402
 
-from third_brain.data import OUPolicy, load_or_make_eval_set  # noqa: E402
+from third_brain.data import default_policy, load_or_make_eval_set  # noqa: E402
 from third_brain.env import make_params  # noqa: E402
 from third_brain.planning import CEMConfig  # noqa: E402
 from third_brain.planning.latent import MODES, PlanningSuite, probe_to_pytree, summarise  # noqa: E402
@@ -133,7 +133,7 @@ def main(args: Args) -> None:
     cfg = load_config(args.run)
     model = load_checkpoint(cfg, args.run / "checkpoint")
     params = env_params(cfg)
-    obs, _, gt = load_or_make_eval_set(params, OUPolicy(r_agent=params.r_agent), cfg.data.eval_seed,
+    obs, _, gt = load_or_make_eval_set(params, default_policy(params), cfg.data.eval_seed,
                                        cfg.data.eval_episodes)
     z = encode_all(model.encoder, obs).reshape(-1, cfg.model.latent_dim)
     probe = probe_to_pytree(fit_ridge(z, np.asarray(gt.agent_pos).reshape(-1, 2)))  # oracle planner only

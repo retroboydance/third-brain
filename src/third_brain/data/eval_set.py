@@ -14,6 +14,7 @@ Seeds: training uses its own seed stream; keep eval seeds disjoint (the default
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import json
 import pathlib
 from typing import Any
@@ -30,7 +31,11 @@ EVAL_DIR = ROOT / "experiments" / "eval-sets"
 
 def _describe(params: EnvParams, policy: Any, seed: int, n: int, T: int) -> dict:
     policy_desc = {"type": type(policy).__name__, **dataclasses.asdict(policy)}
+    if not policy_desc.get("walls", True):  # sets cached before policies knew about walls stay valid
+        policy_desc.pop("walls")
     p = dataclasses.asdict(params)
+    if params.goal_mode == "any":  # likewise for goal_mode (goals aren't in eval sets anyway)
+        p.pop("goal_mode")
     if not params.n_dots:  # sets cached before dots existed stay valid
         p = {k: v for k, v in p.items() if not k.startswith(("n_dots", "dot_"))}
     else:
@@ -56,7 +61,13 @@ def eval_set_path(params: EnvParams, seed: int, n: int, T: int, root: pathlib.Pa
         dots += f"-speed{params.dot_speed:g}"
     if params.n_dots and params.dot_motion == "random" and params.dot_apart:
         dots += "-apart"
-    return root / f"stage{params.stage}{dots}-seed{seed}-n{n}-T{T}.npz"
+    layout = ""
+    if params.stage == 2:
+        from third_brain.env.stages import two_rooms_walls
+
+        if params.walls != two_rooms_walls():  # non-default doorway: its own cache file
+            layout = "-walls" + hashlib.sha1(json.dumps(params.walls).encode()).hexdigest()[:8]
+    return root / f"stage{params.stage}{layout}{dots}-seed{seed}-n{n}-T{T}.npz"
 
 
 def make_eval_set(params: EnvParams, policy: Any, seed: int, n: int, T: int | None = None):

@@ -15,7 +15,7 @@ import time
 import jax
 import tyro
 
-from third_brain.data import OUPolicy, generate, rollout_batch
+from third_brain.data import default_policy, generate, rollout_batch
 from third_brain.env import make_params
 
 
@@ -29,7 +29,7 @@ class Args:
 
 def main(args: Args) -> None:
     params = make_params(args.stage)
-    policy = OUPolicy(r_agent=params.r_agent)
+    policy = default_policy(params)
     print(f"devices: {jax.devices()}")
     t0 = time.perf_counter()
     jax.block_until_ready(rollout_batch(jax.random.key(99), params, policy, None, args.chunk))

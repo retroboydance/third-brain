@@ -20,15 +20,22 @@ import jax.numpy as jnp
 import numpy as np
 
 from third_brain.env import EnvParams, EnvState, render
+from third_brain.env.dynamics import overlaps_wall
 
 BINS = np.linspace(0.0, 1.3, 27)
 
 
-def grid_frames(params: EnvParams, grid: int = 25) -> tuple[np.ndarray, np.ndarray]:
-    """Frames with the agent on a grid × grid lattice. Returns (G², 64, 64, 3) uint8, (G², 2)."""
+def grid_frames(params: EnvParams, grid: int = 25, drop_walls: bool = True) -> tuple[np.ndarray, np.ndarray]:
+    """Frames with the agent on a grid × grid lattice (positions inside walls dropped unless
+    drop_walls=False, which keeps the full lattice for image-shaped plots).
+    Returns (N, 64, 64, 3) uint8, (N, 2), N ≤ G²."""
     lo, hi = params.r_agent, 1 - params.r_agent
     xs = np.linspace(lo, hi, grid)
     pos = np.stack(np.meshgrid(xs, xs), -1).reshape(-1, 2)  # x fastest
+    if params.walls and drop_walls:  # keep only positions where the agent fits (stage 2)
+        walls = params.walls_array
+        inside = np.asarray(jax.vmap(lambda p: overlaps_wall(p, walls, params.r_agent))(jnp.asarray(pos, jnp.float32)))
+        pos = pos[~inside]
 
     # Free dots (if any) are frozen at fixed positions, so only the agent varies across the grid.
     dots = jax.random.uniform(jax.random.key(0), (params.n_dots, 2), minval=params.dot_radius,

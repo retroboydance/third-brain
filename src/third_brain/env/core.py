@@ -35,12 +35,28 @@ def sample_free_position(key: jax.Array, params: EnvParams, n_tries: int = 32) -
     return cand[jnp.argmax(free)]
 
 
+def sample_goal(key: jax.Array, params: EnvParams, agent_pos: jax.Array, n_tries: int = 64) -> jax.Array:
+    """goal_mode "any": sample_free_position (unchanged, so stage 1 episodes are the same).
+    "other_room": a free position on the other side of x = 0.5 from the agent, so reaching it
+    means going through the doorway (stage 2)."""
+    if params.goal_mode == "any":
+        return sample_free_position(key, params)
+    if params.goal_mode != "other_room":
+        raise ValueError(f"unknown goal_mode {params.goal_mode!r}")
+    r = params.r_agent
+    cand = jax.random.uniform(key, (n_tries, 2), minval=r, maxval=1.0 - r)  # (n_tries, 2)
+    free = ~jax.vmap(lambda p: overlaps_wall(p, params.walls_array, r))(cand)
+    other = (cand[:, 0] > 0.5) != (agent_pos[0] > 0.5)
+    return cand[jnp.argmax(free & other)]
+
+
 def reset(key: jax.Array, params: EnvParams) -> tuple[EnvState, jax.Array]:
     k_agent, k_goal = jax.random.split(key)  # unchanged from before dots existed: same seeds, same episodes
+    agent_pos = sample_free_position(k_agent, params)
     state = EnvState(
-        agent_pos=sample_free_position(k_agent, params),
+        agent_pos=agent_pos,
         agent_vel=jnp.zeros(2, jnp.float32),
-        goal_pos=sample_free_position(k_goal, params),
+        goal_pos=sample_goal(k_goal, params, agent_pos),
         t=jnp.array(0, jnp.int32),
     )
     if params.n_dots:  # static
