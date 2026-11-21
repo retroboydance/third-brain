@@ -57,6 +57,7 @@ uv run python scripts/bench_data.py                   # data generation speed
 uv run python scripts/viz/inspect_encoder.py experiments/<run>   # plots for a trained run
 uv run python scripts/sweep_lambda.py                 # λ sweep: Gaussianity vs readout vs geometry
 uv run python scripts/m4_memory_test.py               # M4: billiards with / without a belief state
+uv run python scripts/m4_variants.py                  # M4: P0–P3 drift in imagination (H1)
 uv run python scripts/sweep.py                        # grid sweep λ × K × D (default K ∈ {1,4,8} × D ∈ {8,64})
 uv run python scripts/eval_planning.py experiments/<run>           # M3: success vs horizon / distance, 3 planners
 uv run python scripts/viz/watch_latent_planner.py experiments/<run>  # watch imagined futures over real frames
@@ -100,4 +101,5 @@ uv run python scripts/viz/watch_latent_planner.py experiments/<run>  # watch ima
 - **M3 done** (2026-11-20; GPU run `experiments/2026-11-20-m3-planning` confirms the CPU check): `planning/latent.py`, `scripts/eval_planning.py`, `scripts/viz/watch_latent_planner.py`. Model λ = 0.01, K = 8, D = 64: the failure is cost geometry, not model error (probe-oracle 100% at every H); latent planner 0.43 / 0.58 / 0.98 / 1.00 at H = 4 / 8 / 16 / 32; longer H is less direct for all planners.
 - **H5** (2026-11-21): random dots are ignored by the encoder (`experiments/2026-11-20-h5-dots`: inconclusive for H5; JEPA drops unpredictable nuisance). Billiard dots + direction cue added (`dot_motion`, `dot_cue`); 103 tests. Billiard sweep (`experiments/2026-11-21-h5-billiards`) anomalous: agent stops being encoded (linear R² −0.27, predictor ≈ copy); not a rendering or probe problem. Ablation `scripts/ablate_billiards.py` (collisions / speed / start placement) pending.
 - **M4 part A** (2026-11-21): belief state P0 (`dynamics="mlp"`), filtering + open-loop K-step loss, belief probes. Billiard trap explained: it depends on the random start, and K = 4 prevents it (5/5 seeds; `experiments/2026-11-21-k-trap-seeds`); memory not needed for it. **Default K = 4.** Memory's benefit still untested (the encoder drops the dots, so there's nothing to remember).
-- **Next:** M4 part B: P1 (LRU), P2 (selective), P3 (N(0, I)-preserving, with the correlated-input fix), drift metrics, planning with beliefs, stage 2, H1/H3.
+- **M4 part B (B1–B2)** (2026-11-21): P1 LRU, P2 selective, P3 invariant (+ innovation input, + selective β) with tests matching theory-notes §4–§5; imagination-drift metrics; `scripts/m4_variants.py` pending on GPU. 125 tests.
+- **Next:** read the variants run (H1), then B3 planning with beliefs (H3), B4 stage 2.

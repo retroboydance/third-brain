@@ -43,6 +43,17 @@ Implemented in `src/third_brain/losses/sigreg.py`, matching the reference librar
 
 Memory measure: dot velocity decoded from `b` (not visible in a frame without the cue, not implied by actions). Agent velocity is not a memory measure: `g` sees `a_{t−1}` and the agent's velocity ≈ `v_max · a_{t−1}` (an untrained belief already gives R² ≈ 0.97). Planning with beliefs: part B.
 
+## Variants as implemented (M4 part B)
+
+`models/predictors/recurrent.py`; `ModelConfig.dynamics` ∈ {mlp, lru, selective, invariant, invariant_sel}, `p3_input` ∈ {z, innovation}. All share the prediction head `ẑ_{t+1} = z_t + MLP_h([b_t, z_t, a_t])`.
+
+- P1 LRU: `λ_j = exp(−exp(ν_j) + i·exp(φ_j))`, |λ| initialised in [0.9, 0.999], phase in (0, π/4]; input scaled by √(1 − |λ|²).
+- P2 selective: `b' = d ⊙ b + (1 − d) ⊙ W_in[z, a]`, `d = exp(−softplus(W_Δ[z, a]) ⊙ exp(A_log))`, d ≈ 0.9 at init.
+- P3: rotations by the **Cayley transform** `R = (I − A)⁻¹(I + A)` of skew A (exactly orthogonal, one solve; excludes rotations by exactly π), `R(a) = Cayley(a₁K₁ + a₂K₂)`, `W = Cayley(skew(S_W))` (≈ I at init), β = sigmoid(·) learned (init 0.1). `innovation` input: `u_t = (z_t − ρ z_{t−1})/√(1 − ρ²)`, ρ learned (init 0.9); the state carries z_{t−1}.
+- Tested (`tests/models/test_recurrent.py`): LRU stable and forgets at rate |λ|; P3 keeps N(0, I) with independent inputs (variance within 0.03 of 1); with AR(1) inputs raw-z P3 inflates by (1 + aρ)/(1 − aρ) ≈ 12.7 (within 10%), the innovation input restores 1.
+
+**Caveat for H1.** P3's guarantee is for b given N(0, I) inputs. In imagination its input is the predicted ẑ from a residual head, so ẑ can drift and pull b̃ along; the drift metrics log both ‖ẑ‖ and ‖b̃‖ (`drift_norm`, `drift_bnorm`).
+
 ## Belief-transition variants
 
 | | Variant | Update | Preserves N(0, I)? |

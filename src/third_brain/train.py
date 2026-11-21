@@ -33,7 +33,7 @@ from third_brain.data import OUPolicy, load_or_make_eval_set, rollout_batch
 from third_brain.env import make_params
 from third_brain.losses import SIGRegConfig, multistep_loss, sigreg, total_loss
 from third_brain.models import BeliefMLP, Encoder, MLPPredictor, encode_uint8
-from third_brain.models.predictors import belief_multistep_loss
+from third_brain.models.predictors import BeliefInvariant, BeliefLRU, BeliefSelective, belief_multistep_loss
 from third_brain.probes import evaluate
 
 
@@ -48,6 +48,13 @@ class WorldModel(nnx.Module):
             self.predictor = MLPPredictor(m.latent_dim, 2, m.pred_hidden, m.pred_depth, m.pred_residual, rngs=rngs)
         elif m.dynamics == "mlp":
             self.dynamics = BeliefMLP(m.latent_dim, 2, m.belief_dim, m.pred_hidden, m.pred_depth, rngs=rngs)
+        elif m.dynamics == "lru":
+            self.dynamics = BeliefLRU(m.latent_dim, 2, m.belief_dim, m.pred_hidden, m.pred_depth, rngs=rngs)
+        elif m.dynamics == "selective":
+            self.dynamics = BeliefSelective(m.latent_dim, 2, m.belief_dim, m.pred_hidden, m.pred_depth, rngs=rngs)
+        elif m.dynamics in ("invariant", "invariant_sel"):
+            self.dynamics = BeliefInvariant(m.latent_dim, 2, m.pred_hidden, m.pred_depth,
+                                            selective=m.dynamics == "invariant_sel", input_mode=m.p3_input, rngs=rngs)
         else:
             raise ValueError(f"unknown dynamics {m.dynamics!r}")
 

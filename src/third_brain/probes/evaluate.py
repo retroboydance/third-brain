@@ -77,6 +77,82 @@ def _belief_rollout(dynamics, z, b, a):
     return belief_multistep(dynamics, z, b, a, ROLLOUT_K)
 
 
+DRIFT_K = 64  # imagination length for the drift metrics (H1)
+DRIFT_AT = (1, 2, 4, 8, 16, 32, 64)
+DRIFT_WARMUP = 4  # frames filtered before imagining (so the belief has seen motion)
+
+
+def _imagine(module, kind: str, z0, s0, actions):
+    """Open-loop imagination with lax.scan over steps. z0 (N, D), s0 (N, S) or None, actions (N, K, A)
+    -> imagined latents (N, K, D). kind: 'predictor' (memoryless) or 'belief'."""
+    graphdef, state = nnx.split(module)
+
+    def body(carry, a):
+        m = nnx.merge(graphdef, state)
+        if kind == "predictor":
+            z = m(carry, a)
+            return z, z
+        z, s = carry
+        z_new = m.predict(s, z, a)
+        s_new = m.update(s, z_new, a)
+        b = s_new[..., : m.belief_dim]
+        return (z_new, s_new), (z_new, jnp.linalg.norm(b, axis=-1) / jnp.sqrt(m.belief_dim))
+
+    if kind == "predictor":
+        _, zs = jax.lax.scan(body, z0, jnp.swapaxes(actions, 0, 1))
+        return jnp.swapaxes(zs, 0, 1), None
+    _, (zs, bn) = jax.lax.scan(body, (z0, s0), jnp.swapaxes(actions, 0, 1))
+    return jnp.swapaxes(zs, 0, 1), jnp.swapaxes(bn, 0, 1)  # (N, K, D), (N, K) imagined ‖b‖/√Db
+
+
+_imagine_jit = nnx.jit(_imagine, static_argnames="kind")
+
+
+def imagination_drift(z: np.ndarray, actions: np.ndarray, key: jax.Array, predictor=None, dynamics=None,
+                      s: np.ndarray | None = None) -> dict:
+    """H1's measurement: do imagined latents stay N(0, I)-like as the rollout gets longer?
+
+    From every start t = DRIFT_WARMUP .. T − DRIFT_K of every eval episode, imagine DRIFT_K steps
+    open-loop. At each k in DRIFT_AT, over all starts: SIGReg and mean ‖ẑ‖/√D of the imagined
+    latents, and open-loop error vs the copy baseline. drift_sigreg_real is SIGReg of real latents
+    with the same sample size, for reference."""
+    E, T1, D = z.shape
+    T = T1 - 1
+    starts = np.arange(DRIFT_WARMUP, T - DRIFT_K + 1)
+    if len(starts) == 0:
+        return {}
+    module, kind = (predictor, "predictor") if dynamics is None else (dynamics, "belief")
+    zs, real, copy, bns = [], [], [], []
+    for t in starts[:: max(len(starts) // 8, 1)]:  # ≤ ~8 starts per episode keeps it cheap
+        a = jnp.asarray(actions[:, t : t + DRIFT_K])
+        z0 = jnp.asarray(z[:, t])
+        s0 = None if dynamics is None else jnp.asarray(s[:, t])
+        zz, bn = _imagine_jit(module, kind, z0, s0, a)
+        zs.append(np.asarray(zz))  # (E, K, D)
+        if bn is not None:
+            bns.append(np.asarray(bn))
+        real.append(z[:, t + 1 : t + 1 + DRIFT_K])
+        copy.append(np.broadcast_to(z[:, t : t + 1], (E, DRIFT_K, D)))
+    zs, real, copy = (np.concatenate(x) for x in (zs, real, copy))  # (N, K, D)
+    n = min(2048, len(zs))
+    keys = jax.random.split(key, len(DRIFT_AT) + 1)
+    pick = np.asarray(jax.random.choice(keys[-1], len(zs), (n,), replace=False))
+    out = {"drift_k": list(DRIFT_AT), "drift_sigreg": [], "drift_norm": [], "drift_mse": [], "drift_copy": []}
+    for k, kk in zip(DRIFT_AT, keys):
+        x = zs[pick, k - 1]
+        out["drift_sigreg"].append(float(sigreg(kk, jnp.asarray(x, jnp.float32))))
+        out["drift_norm"].append(float(np.mean(np.linalg.norm(x, axis=1)) / np.sqrt(D)))
+        out["drift_mse"].append(float(np.mean((zs[:, k - 1] - real[:, k - 1]) ** 2)))
+        out["drift_copy"].append(float(np.mean((copy[:, k - 1] - real[:, k - 1]) ** 2)))
+    out["drift_sigreg_real"] = float(sigreg(keys[0], jnp.asarray(real[pick, 0], jnp.float32)))
+    if bns:  # imagined belief norm: P3 keeps b N(0, I)-like only if its inputs (here ẑ) are
+        bn = np.concatenate(bns)
+        out["drift_bnorm"] = [float(bn[:, k - 1].mean()) for k in DRIFT_AT]
+        out["drift_bnorm_filtered"] = float(np.linalg.norm(s[:, DRIFT_WARMUP:, : dynamics.belief_dim], axis=-1).mean()
+                                            / np.sqrt(dynamics.belief_dim))
+    return out
+
+
 def filter_all(dynamics, z: np.ndarray, actions: np.ndarray, chunk: int = 16) -> np.ndarray:
     """Filtered beliefs for every eval episode: (E, T+1, Db)."""
     return np.concatenate([np.asarray(_filter(dynamics, jnp.asarray(z[i : i + chunk]), jnp.asarray(actions[i : i + chunk])))
@@ -217,10 +293,11 @@ def evaluate(encoder, predictor, obs: np.ndarray, actions: np.ndarray, gt: Any, 
         "pred_mse": float(np.mean((z_pred - z[:, 1:]) ** 2)),
         "copy_mse": float(np.mean((z[:, :-1] - z[:, 1:]) ** 2)),
         **rollout_errors(predictor, z, actions, dynamics, b),
-        **(belief_probes(b, gt, tr, te) if b is not None else {}),
+        **(belief_probes(b[..., : dynamics.belief_dim], gt, tr, te) if b is not None else {}),
         "latent_dim": D,
     }
     out.update(gaussianity(z, key))
+    out.update(imagination_drift(z, actions, jax.random.fold_in(key, 7), predictor, dynamics, b))
     if env_params is not None:
         geo = latent_geometry(lambda f: encode_all(encoder, f[None])[0], env_params)
         out.update({f"geo_{k}": v for k, v in geo.items()})

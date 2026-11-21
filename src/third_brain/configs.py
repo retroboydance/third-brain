@@ -17,8 +17,11 @@ class ModelConfig:
     pred_hidden: int = 256
     pred_depth: int = 2
     pred_residual: bool = True  # ẑ = z + MLP([z, a])
-    dynamics: Literal["none", "mlp"] = "none"  # none: memoryless predictor (M2); mlp: belief state P0 (M4)
-    belief_dim: int = 64
+    # none: memoryless predictor (M2). Belief states (M4): mlp = P0, lru = P1, selective = P2,
+    # invariant = P3, invariant_sel = P3-sel (β per dimension from (z, a)).
+    dynamics: Literal["none", "mlp", "lru", "selective", "invariant", "invariant_sel"] = "none"
+    belief_dim: int = 64  # P0–P2 (P3 uses latent_dim)
+    p3_input: Literal["z", "innovation"] = "z"  # P3: inject z, or the AR(1) innovation (theory-notes §5 fix)
 
 
 @dataclasses.dataclass(frozen=True)

@@ -6,6 +6,8 @@ Newest first within each section. Each entry has the decision and the reason.
 
 | Decision | Reason |
 |---|---|
+| P3 rotations via the Cayley transform instead of `expm` | Exactly orthogonal like `expm`, but one linear solve per sample instead of a matrix exponential; only rotations by exactly π are excluded |
+| Drift metrics (H1): 4 filtered frames, then 64 imagined steps; SIGReg + ‖ẑ‖/√D + open-loop error ÷ copy at k = 1…64, plus imagined ‖b̃‖ | SIGReg saturates for runaway latents (≈ 180 at N = 2048), so the norm is the necessary companion |
 | Default prediction horizon K = 4 (was 1) | Billiard-dot trap: K = 1 trapped 2/5 seeds (+1 partly), K = 4 0/5 with tight cross-seed spread; also 30× better long rollouts (experiments/2026-11-21-k-trap-seeds). Earlier runs pass K explicitly and are unaffected |
 | GPU runs are close but not bit-identical across repeats; `XLA_FLAGS=--xla_gpu_deterministic_ops=true` for exact reproducibility | Seen in k-trap vs k-trap-seeds (SIGReg 16.5 vs 16.3) |
 | H5 v2: billiard dots with an optional direction cue; sweep cue on/off | Random dots were ignored (unpredictable from one frame). Billiards are predictable from one frame only with the cue: the pair tests the mechanism and gives H5 a fair test (owner's idea + cue) |
