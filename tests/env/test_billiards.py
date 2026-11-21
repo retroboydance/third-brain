@@ -91,3 +91,29 @@ def test_random_dots_unchanged_and_eval_names(tmp_path):
                      "stage1-dots6-billiard-seed5-n2-T4.npz"]
     meta = (tmp_path / "stage1-dots2-seed5-n2-T4.json").read_text()
     assert "dot_motion" not in meta and "dot_cue" not in meta  # matches sets cached before billiards
+
+
+def test_ablation_toggles():
+    """dot_collide=False: dots pass through each other (speeds never change); dot_apart for random dots."""
+    p = make_params(1, n_dots=6, dot_motion="billiard", dot_collide=False)
+    _, _, gt = rollout_batch(jax.random.key(7), p, OUPolicy(), None, 16)
+    speed = np.linalg.norm(np.asarray(gt.dots_vel), axis=-1)
+    np.testing.assert_allclose(speed, p.dot_speed, rtol=1e-5)  # walls flip components, never change speed
+    pr = make_params(1, n_dots=6, dot_apart=True)
+    _, _, g = rollout_batch(jax.random.key(8), pr, OUPolicy(), 1, 128)
+    start = np.asarray(g.dots_pos)[:, 0]
+    d = np.linalg.norm(start[:, :, None] - start[:, None], axis=-1) + 9 * np.eye(6)
+    assert d.min() >= 2 * pr.dot_radius - 1e-6
+    slow = make_params(1, n_dots=2, dot_motion="billiard", dot_speed=0.35)
+    _, _, gs = rollout(jax.random.key(9), slow, OUPolicy())
+    assert abs(np.linalg.norm(np.asarray(gs.dots_vel)[0], axis=-1).mean() - 0.35) < 1e-5
+
+
+def test_ablation_eval_set_names(tmp_path):
+    for p in (make_params(1, n_dots=2, dot_motion="billiard", dot_collide=False),
+              make_params(1, n_dots=2, dot_motion="billiard", dot_speed=0.35),
+              make_params(1, n_dots=2, dot_apart=True)):
+        load_or_make_eval_set(p, OUPolicy(), seed=5, n=2, T=4, root=tmp_path)
+    assert sorted(x.name for x in tmp_path.glob("*.npz")) == [
+        "stage1-dots2-apart-seed5-n2-T4.npz", "stage1-dots2-billiard-nocollide-seed5-n2-T4.npz",
+        "stage1-dots2-billiard-speed0.35-seed5-n2-T4.npz"]

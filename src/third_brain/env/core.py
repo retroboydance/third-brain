@@ -51,8 +51,10 @@ def reset(key: jax.Array, params: EnvParams) -> tuple[EnvState, jax.Array]:
             state = state.replace(dots_pos=place_apart(k_pos, params.n_dots, r),
                                   dots_vel=params.dot_speed * jnp.stack([jnp.cos(angle), jnp.sin(angle)], -1))
         elif params.dot_motion == "random":
+            start = place_apart(k_pos, params.n_dots, r) if params.dot_apart else \
+                jax.random.uniform(k_pos, (params.n_dots, 2), minval=r, maxval=1 - r)
             state = state.replace(
-                dots_pos=jax.random.uniform(k_pos, (params.n_dots, 2), minval=r, maxval=1 - r),
+                dots_pos=start,
                 dots_vel=params.dot_sigma * jax.random.normal(k_vel, (params.n_dots, 2)),
             )
         else:

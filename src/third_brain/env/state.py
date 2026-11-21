@@ -39,6 +39,8 @@ class EnvParams:
     dot_motion: str = "random"  # "random" (AR(1) velocity) or "billiard" (constant speed, elastic collisions)
     dot_speed: float = 0.6  # billiard: initial speed of every dot (0.03 per step); collisions conserve total energy
     dot_cue: bool = False  # draw a dim tail behind each dot, so one frame shows its direction of motion
+    dot_collide: bool = True  # billiard: dots bounce off each other (False: they pass through; ablation)
+    dot_apart: bool = False  # random motion: start dots non-overlapping, as billiards always do (ablation)
     # rendering
     edge_px: float = 0.5  # soft-edge width in pixels (anti-aliasing); 0 → hard edges
     background: tuple[float, float, float] = (0.10, 0.10, 0.12)

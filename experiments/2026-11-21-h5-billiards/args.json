@@ -1,0 +1,34 @@
+{
+  "name": "h5-billiards",
+  "lams": [
+    0.003,
+    0.01,
+    0.03,
+    0.1
+  ],
+  "horizons": [
+    1
+  ],
+  "dims": [
+    64
+  ],
+  "dots": [
+    0,
+    4,
+    6
+  ],
+  "dot_motion": "billiard",
+  "cues": [
+    false,
+    true
+  ],
+  "seeds": [
+    0
+  ],
+  "steps": 3000,
+  "eval_every": 1000,
+  "x": "lam",
+  "plots_per_run": true,
+  "out_root": "experiments",
+  "resume": null
+}

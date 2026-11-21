@@ -33,6 +33,9 @@ class DataConfig:
     n_dots: int = 0  # free moving dots (H5 test); 0 = plain stage 1
     dot_motion: Literal["random", "billiard"] = "random"
     dot_cue: bool = False  # draw each dot's direction of motion (a dim tail)
+    dot_speed: float = 0.6  # billiard start speed
+    dot_collide: bool = True  # billiard: dots bounce off each other
+    dot_apart: bool = False  # random dots: non-overlapping start
     batch_episodes: int = 32  # B episodes per step, generated fresh on the fly
     seq_len: int = 16  # T steps per training episode (one-step prediction needs only pairs)
     eval_seed: int = 12345  # held-out eval set (data/eval_set.py)

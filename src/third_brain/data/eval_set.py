@@ -33,8 +33,14 @@ def _describe(params: EnvParams, policy: Any, seed: int, n: int, T: int) -> dict
     p = dataclasses.asdict(params)
     if not params.n_dots:  # sets cached before dots existed stay valid
         p = {k: v for k, v in p.items() if not k.startswith(("n_dots", "dot_"))}
-    elif params.dot_motion == "random" and not params.dot_cue:  # sets cached before billiards existed stay valid
-        p = {k: v for k, v in p.items() if k not in ("dot_motion", "dot_speed", "dot_cue")}
+    else:
+        # Options added later are left out at their defaults, so sets cached before they existed stay valid.
+        if params.dot_motion == "random" and not params.dot_cue and not params.dot_apart:
+            p = {k: v for k, v in p.items() if k not in ("dot_motion", "dot_speed", "dot_cue")}
+        if params.dot_collide:
+            p.pop("dot_collide", None)
+        if not params.dot_apart:
+            p.pop("dot_apart", None)
     return {"params": p, "policy": policy_desc, "seed": seed, "n": n, "T": T}
 
 
@@ -44,6 +50,12 @@ def eval_set_path(params: EnvParams, seed: int, n: int, T: int, root: pathlib.Pa
         dots += f"-{params.dot_motion}"
     if params.n_dots and params.dot_cue:
         dots += "-cue"
+    if params.n_dots and params.dot_motion == "billiard" and not params.dot_collide:
+        dots += "-nocollide"
+    if params.n_dots and params.dot_motion == "billiard" and params.dot_speed != 0.6:
+        dots += f"-speed{params.dot_speed:g}"
+    if params.n_dots and params.dot_motion == "random" and params.dot_apart:
+        dots += "-apart"
     return root / f"stage{params.stage}{dots}-seed{seed}-n{n}-T{T}.npz"
 
 

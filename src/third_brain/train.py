@@ -48,7 +48,8 @@ class WorldModel(nnx.Module):
 def env_params(cfg: TrainConfig):
     """The environment a run was trained on."""
     d = cfg.data
-    return make_params(d.stage, n_dots=d.n_dots, dot_motion=d.dot_motion, dot_cue=d.dot_cue)
+    return make_params(d.stage, n_dots=d.n_dots, dot_motion=d.dot_motion, dot_cue=d.dot_cue, dot_speed=d.dot_speed,
+                       dot_collide=d.dot_collide, dot_apart=d.dot_apart)
 
 
 def make_optimizer(model: WorldModel, cfg: TrainConfig) -> nnx.Optimizer:

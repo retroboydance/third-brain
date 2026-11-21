@@ -75,7 +75,7 @@ def billiard_step(pos: jax.Array, vel: jax.Array, params: EnvParams) -> tuple[ja
     r = params.dot_radius
     p = pos + vel * params.dt
     p, vel = reflect_walls(p, vel, r)
-    n = p.shape[0]
+    n = p.shape[0] if params.dot_collide else 0  # static: no collisions -> skip the pair loop
     for i in range(n):  # static: n(n−1)/2 pairs, unrolled
         for j in range(i + 1, n):
             d = p[i] - p[j]
