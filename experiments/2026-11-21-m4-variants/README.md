@@ -33,5 +33,7 @@ Stage 1, 0 dots, λ = 0.01, K = 4, 3000 steps, seeds [0]. Drift: 4 filtered fram
 3. **LRU and selective drift most at 64 steps** (3.9× and 1.4× copy), despite good short-horizon error.
 4. Imagined SIGReg is not very discriminating here (7–22 for most models vs 11 for real latents at the same N ≈ 576; plain P3/P3-sel reach 100+). The norm and error columns carry the result.
 
+**Superseded on accuracy by the 5-seed run (`experiments/2026-11-21-m4-variants-2`): P3 + innovation's error advantage holds only at 64 steps and isn't significant; P0 is ≈ 2× better at 16–32 steps. The stability and P3-failure findings hold.**
+
 **Caveats:** one seed; P3-innovation vs P0 is a 16% gap at 64 steps — needs seeds before it's a claim. Stage 1 only (no hidden state worth remembering). The innovation's learned ρ (0.895) is below the empirical 0.94, so whitening is partial (belief norm 0.75, not 1).
 
