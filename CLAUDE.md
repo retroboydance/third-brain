@@ -104,4 +104,5 @@ uv run python scripts/viz/watch_latent_planner.py experiments/<run>  # watch ima
 - **M4 part B (B1–B2)** (2026-11-21): P1 LRU, P2 selective, P3 invariant (+ innovation input, + selective β) with tests matching theory-notes §4–§5; imagination-drift metrics, 125 tests. H1 (5 seeds): plain P3 inflates as theory §5 predicts and drifts worst; P3 + innovation keeps imagined latents at the right scale but P0 is ≈ 2× more accurate at 16–32 steps (P3 + innovation ahead only at 64, n.s.).
 - B3 (5 seeds): on stage 1 planning precision tracks error within the planning horizon, not long-horizon drift; P0 plans best, P3 + innovation second; H3 not supported as stated.
 - B4 started: stage 2 environment (two rooms, doorway, contact, wall-reflecting policy, other-room goals).
-- **Next:** train P0 / P3 + innovation / memoryless on stage 2 (5 seeds), drift (H1) and planning (H3) there; H6 (parameter scaling) on the harder stages.
+- Stage 2 H1 (5 seeds): P0 more accurate at every horizon and at least as stable; P3 + innovation's stage 1 edges vanish; memoryless worst at long horizons.
+- **Next:** stage 2 planning (H3); H6 (parameter scaling) on the harder stages.
