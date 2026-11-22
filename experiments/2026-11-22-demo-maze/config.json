@@ -1,0 +1,29 @@
+{
+  "variants": "experiments/2026-11-22-m4-variants-stage2-serpentine",
+  "heads": "experiments/2026-11-22-distance-heads-stage2-serpentine",
+  "models": [
+    "mlp",
+    "invariant-innov",
+    "none"
+  ],
+  "seed": 0,
+  "before": true,
+  "start": [
+    0.62,
+    0.5
+  ],
+  "goal": [
+    0.9,
+    0.1
+  ],
+  "horizon": 16,
+  "n_samples": 256,
+  "n_elites": 32,
+  "n_iters": 5,
+  "max_steps": 150,
+  "plan_key": 0,
+  "fps": 8,
+  "out_root": "experiments",
+  "out": "experiments/2026-11-22-demo-maze",
+  "only": []
+}
