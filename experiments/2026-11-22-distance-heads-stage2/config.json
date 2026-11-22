@@ -1,0 +1,23 @@
+{
+  "variants": "experiments/2026-11-21-m4-variants-stage2",
+  "models": [
+    "none",
+    "mlp",
+    "invariant-innov"
+  ],
+  "steps": 3000,
+  "batch_episodes": 32,
+  "seq_len": 32,
+  "n_pairs": 2048,
+  "lr": 0.001,
+  "mu_init": 10.0,
+  "mu_step": 100.0,
+  "tol": 0.001,
+  "out_dim": 64,
+  "hidden": 256,
+  "seed": 0,
+  "n_goals": 24,
+  "n_starts": 40,
+  "log_every": 100,
+  "out_root": "experiments"
+}
