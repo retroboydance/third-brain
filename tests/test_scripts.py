@@ -88,3 +88,31 @@ def test_stage2_train_inspect_and_plan(tmp_path, monkeypatch):
     out = next((tmp_path / "out").iterdir())
     assert out.name.endswith("m4-planning-stage2")
     assert list((tmp_path / "eval-sets").glob("stage2-seed*.npz"))
+
+
+def test_train_distance_then_plan(tmp_path, monkeypatch):
+    """Avenue A end to end on a tiny stage-2 model: train a distance head, then plan with mode 'distance'."""
+    monkeypatch.setattr(eval_set, "EVAL_DIR", tmp_path / "eval-sets")
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import m4_planning
+    import train_distance
+
+    variants = tmp_path / "variants"
+    cfg = TrainConfig(
+        name="mlp-s0", out_root=variants, eval_every=10_000, log_every=1,
+        model=ModelConfig(latent_dim=8, channels=(4, 4, 8, 8), pred_hidden=16, dynamics="mlp", belief_dim=8),
+        loss=LossConfig(num_slices=8, pred_horizon=2),
+        data=DataConfig(stage=2, batch_episodes=2, seq_len=4, eval_episodes=4),
+        optim=OptimConfig(steps=2, warmup_steps=1),
+    )
+    train.main(cfg)
+    heads = train_distance.main(train_distance.Args(variants=variants, models=("mlp",), steps=3, batch_episodes=2,
+                                                    seq_len=4, n_pairs=16, hidden=16, out_dim=4, n_goals=2,
+                                                    n_starts=2, out_root=tmp_path / "heads"))
+    for f in ("README.md", "cost_maps.png", "summary.jsonl"):
+        assert (heads / f).exists(), f
+    m4_planning.main(m4_planning.Args(variants=variants, models=("mlp",), horizons=(4,), replan=(1,), episodes=2,
+                                      chunk=2, episode_len=4, n_samples=16, n_elites=4, n_iters=2,
+                                      modes=("latent", "distance"), distance_heads=heads, out_root=tmp_path / "out"))
+    rows = (next((tmp_path / "out").iterdir()) / "metrics.jsonl").read_text()
+    assert '"mode": "distance"' in rows

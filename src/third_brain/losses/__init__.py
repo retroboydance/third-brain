@@ -1,5 +1,6 @@
 """Losses. See docs/architecture.md."""
 
+from third_brain.losses.distance import distance_loss
 from third_brain.losses.prediction import multistep_loss, multistep_predictions, prediction_loss, total_loss
 from third_brain.losses.sigreg import (
     SIGRegConfig,
@@ -13,6 +14,7 @@ from third_brain.losses.sigreg import (
 
 __all__ = [
     "SIGRegConfig",
+    "distance_loss",
     "epps_pulley",
     "null_mean",
     "quadrature",

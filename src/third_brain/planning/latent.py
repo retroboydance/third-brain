@@ -27,13 +27,13 @@ from flax import nnx
 
 from third_brain.env import EnvParams, goal_observation, reset, step
 from third_brain.env.dynamics import move
-from third_brain.models import encode_uint8
+from third_brain.models import encode_uint8, pair_distance
 from third_brain.models.predictors.recurrent import cg_iters_for
 from third_brain.planning.cem import CEMConfig, cem_plan
 from third_brain.planning.common import goal_cost
 
-Mode = Literal["latent", "probe", "true"]
-MODES: tuple[Mode, ...] = ("latent", "probe", "true")
+Mode = Literal["latent", "probe", "true", "distance"]
+MODES: tuple[Mode, ...] = ("latent", "probe", "true")  # "distance" too, when the suite is given a distance head
 
 
 def probe_to_pytree(probe) -> dict[str, jax.Array]:
@@ -58,6 +58,13 @@ def true_cost(positions, actions, goal):
     return goal_cost(positions, actions, goal["p"])
 
 
+def step_cost(d: jax.Array, running_weight: float = 1.0) -> jax.Array:
+    """Same shape of cost as goal_cost (terminal + running mean), but on a learned step count
+    d (H,) instead of a squared distance: d is already in steps (theory-notes §11)."""
+    horizon = d.shape[0]
+    return d[-1] + running_weight * jnp.sum(d[:-1]) / max(horizon - 1, 1)
+
+
 class PlanningSuite:
     """Everything needed to run MPC episodes with one trained model. Build once per
     (model, env params, CEM config): the jitted functions are created here, so they
@@ -79,7 +86,7 @@ class PlanningSuite:
     """
 
     def __init__(self, model: Any, env_params: EnvParams, cem_cfg: CEMConfig, episode_len: int = 60,
-                 replan_every: int = 1):
+                 replan_every: int = 1, distance_head: Any = None):
         if not 1 <= replan_every <= cem_cfg.horizon:
             raise ValueError(f"replan_every must be in [1, horizon = {cem_cfg.horizon}], got {replan_every}")
         self.belief = not hasattr(model, "predictor")
@@ -137,7 +144,19 @@ class PlanningSuite:
         self.filter, self.init_belief = jax.jit(filter_step), jax.jit(init_belief)  # for step-by-step scripts
         self._encode, self._filter, self._init_belief = encode, filter_step, init_belief
         self.model_rollout, self.true_rollout = model_rollout, true_rollout
-        self._run = {m: jax.jit(functools.partial(self._episodes, m), static_argnames="n") for m in MODES}
+        self.head_graphdef = self.head_state = None
+        modes = MODES
+        if distance_head is not None:  # mode "distance": cost = learned step count d(φ(ẑ), φ(z_goal)) (§11)
+            self.head_graphdef, self.head_state = nnx.split(distance_head)
+            head_graphdef = self.head_graphdef
+
+            def distance_cost(latents, actions, goal):
+                d = pair_distance(nnx.merge(head_graphdef, goal["head"])(latents), goal["phi"])  # (H,)
+                return step_cost(d)
+
+            self.distance_cost = distance_cost
+            modes = (*MODES, "distance")
+        self._run = {m: jax.jit(functools.partial(self._episodes, m), static_argnames="n") for m in modes}
 
     def set_state(self, model: Any) -> None:
         """Swap in another trained model with the same architecture (e.g. another seed) and
@@ -147,16 +166,23 @@ class PlanningSuite:
             raise ValueError("this model's rotations need more CG iterations; build a new PlanningSuite for it")
         self.state = nnx.split(model)[1]
 
-    def plan_inputs(self, mode: Mode, state, probe, env_state, s, z, z_goal):
+    def set_head(self, head: Any) -> None:
+        """Swap in another distance head of the same architecture."""
+        self.head_state = nnx.split(head)[1]
+
+    def plan_inputs(self, mode: Mode, state, probe, env_state, s, z, z_goal, head_state=None):
         """(rollout_fn, cost_fn, model, start, goal) for one planning call."""
         start = (s, z) if self.belief else z
+        if mode == "distance":
+            phi_goal = nnx.merge(self.head_graphdef, head_state)(z_goal)
+            return self.model_rollout, self.distance_cost, state, start, {"phi": phi_goal, "head": head_state}
         if mode == "latent":
             return self.model_rollout, latent_cost, state, start, {"z": z_goal}
         if mode == "probe":
             return self.model_rollout, probe_cost, state, start, {"probe": probe, "p": env_state.goal_pos}
         return self.true_rollout, true_cost, None, env_state.agent_pos, {"p": env_state.goal_pos}
 
-    def _episode(self, mode: Mode, key, state, probe):
+    def _episode(self, mode: Mode, key, state, probe, head_state):
         k_reset, k_loop = jax.random.split(key)
         env_state, obs = reset(k_reset, self.env_params)
         z_goal = self._encode(state, goal_observation(env_state, self.env_params))
@@ -178,7 +204,7 @@ class PlanningSuite:
         def replan(carry, key):
             env_state, s, z, plan = carry
             k_plan, k_steps = jax.random.split(key)
-            rf, cf, model, start, goal = self.plan_inputs(mode, state, probe, env_state, s, z, z_goal)
+            rf, cf, model, start, goal = self.plan_inputs(mode, state, probe, env_state, s, z, z_goal, head_state)
             actions, _ = cem_plan(k_plan, self.cem_cfg, rf, cf, model, start, goal, plan)  # (H, A)
             (env_state, s, z), out = jax.lax.scan(act, (env_state, s, z),
                                                   (actions[: self.k], step_keys(k_steps)))
@@ -194,15 +220,17 @@ class PlanningSuite:
             "start_dist": jnp.linalg.norm(env_state.agent_pos - env_state.goal_pos),
         }
 
-    def _episodes(self, mode: Mode, key, state, probe, n: int):
-        return jax.vmap(lambda k: self._episode(mode, k, state, probe))(jax.random.split(key, n))
+    def _episodes(self, mode: Mode, key, state, probe, head_state, n: int):
+        return jax.vmap(lambda k: self._episode(mode, k, state, probe, head_state))(jax.random.split(key, n))
 
     def run(self, mode: Mode, key: jax.Array, n: int, probe: dict | None = None) -> dict:
         """n episodes of length T. Returns pos (n, T+1, 2), goal (n, 2), success (n, T), start_dist (n,)."""
         if mode == "probe" and probe is None:
             raise ValueError("mode 'probe' needs a probe (probe_to_pytree(fit_ridge(...)))")
         dummy = {"x_mean": jnp.zeros(1), "x_std": jnp.ones(1), "y_mean": jnp.zeros(2), "W": jnp.zeros((1, 2))}
-        return self._run[mode](key, self.state, probe if probe is not None else dummy, n=n)
+        if mode == "distance" and self.head_state is None:
+            raise ValueError("mode 'distance' needs PlanningSuite(..., distance_head=head)")
+        return self._run[mode](key, self.state, probe if probe is not None else dummy, self.head_state, n=n)
 
 
 def summarise(out: dict, goal_radius: float) -> dict:

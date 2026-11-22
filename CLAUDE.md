@@ -107,4 +107,5 @@ uv run python scripts/viz/watch_latent_planner.py experiments/<run>  # watch ima
 - Stage 2 H1 (5 seeds): P0 more accurate at every horizon and at least as stable; P3 + innovation's stage 1 edges vanish; memoryless worst at long horizons.
 - Stage 2 H3: cost geometry dominates (true-dynamics oracle 71–88% with Euclidean cost); predictor choice barely matters; narrow P3 + innovation edge with latent cost at H ≥ 32, k = 1.
 - Avenue C (T = 64 windows): gap narrows, P0 still ahead; P3 left for the memory stages (H2).
-- **Next (proposed):** learned temporal-distance cost in latent space (avenue A); then subgoals (B).
+- Avenue A: theory §11 + check s11; distance head, training script and planning mode `distance` written and tested.
+- **Next:** train distance heads on the stage 2 encoders, then stage 2 planning with mode `distance`; then subgoals (B).

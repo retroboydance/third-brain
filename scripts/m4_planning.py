@@ -3,6 +3,8 @@
     uv run python scripts/m4_planning.py experiments/2026-11-21-m4-variants-2
     uv run python scripts/m4_planning.py <variants dir> --models mlp invariant-innov --horizons 8 16 32 --replan 1 8
     uv run python scripts/m4_planning.py <stage-2 variants dir> --models mlp invariant-innov --horizons 8 16 32 48
+    uv run python scripts/m4_planning.py <variants> --modes latent probe distance --distance-heads <train_distance output> \
+        --resume <earlier m4-planning folder>   # avenue A: only the new "distance" cells are computed
     uv run python scripts/m4_planning.py --help
 
 H1 (5 seeds) found a trade-off: P3 + innovation keeps imagined latents at the right
@@ -68,6 +70,7 @@ class Args:
     seed: int = 1  # episode seed: same starts and goals for every model, H, k
     goal_mode: str = "auto"  # auto: "other_room" on stage 2 (start and goal on opposite sides of the wall), else "any"
     out_root: pathlib.Path = pathlib.Path("experiments")
+    distance_heads: pathlib.Path | None = None  # scripts/train_distance.py output: enables mode "distance"
     resume: pathlib.Path | None = None  # earlier m4-planning folder: reuse its finished cells (same settings required)
 
 
@@ -81,6 +84,23 @@ def load_previous(folder: pathlib.Path, args: Args) -> dict[tuple, dict]:
         raise SystemExit(f"--resume {folder}: settings differ ({diff}); results wouldn't be comparable")
     rows = [json.loads(line) for line in (folder / "metrics.jsonl").read_text().splitlines() if line.strip()]
     return {(r["model"], r["seed"], r["H"], r["k"], r["mode"]): r for r in rows}
+
+
+def load_distance_head(folder: pathlib.Path, run_name: str, latent_dim: int):
+    """The §11 head trained for this world-model run by scripts/train_distance.py."""
+    import orbax.checkpoint as ocp
+    from flax import nnx
+
+    from third_brain.models import DistanceHead
+
+    cfg = json.loads((folder / "config.json").read_text())
+    head = DistanceHead(latent_dim, cfg["out_dim"], cfg["hidden"], rngs=nnx.Rngs(0))
+    graphdef, abstract = nnx.split(head)
+    path = (folder / run_name / "checkpoint").resolve()
+    if not path.exists():
+        raise SystemExit(f"no distance head for {run_name} in {folder}")
+    nnx.update(head, ocp.StandardCheckpointer().restore(path, abstract))
+    return head
 
 
 def find_runs(folder: pathlib.Path, models) -> dict[str, list[tuple[int, pathlib.Path]]]:
@@ -185,6 +205,8 @@ def write_readme(out: pathlib.Path, rows: list[dict], args: Args, runs) -> None:
 
 def main(args: Args) -> None:
     runs = find_runs(args.variants, args.models)
+    if ("distance" in args.modes) != (args.distance_heads is not None):
+        raise SystemExit("mode 'distance' and --distance-heads go together")
     base = f"{datetime.date.today():%Y-%m-%d}-m4-planning" + (f"-stage{load_config(runs[args.models[0]][0][1]).data.stage}" if load_config(runs[args.models[0]][0][1]).data.stage != 1 else "")
     out, n = args.out_root / base, 2
     while out.exists():
@@ -220,7 +242,8 @@ def main(args: Args) -> None:
                                                cfg.data.eval_episodes)
             z = encode_all(model.encoder, obs).reshape(-1, cfg.model.latent_dim)
             probe = probe_to_pytree(fit_ridge(z, np.asarray(gt.agent_pos).reshape(-1, 2)))  # oracle cost only
-            loaded.append((seed, model, probe, plan_params))
+            head = load_distance_head(args.distance_heads, d.name, cfg.model.latent_dim) if args.distance_heads else None
+            loaded.append((seed, model, probe, plan_params, head))
         for H in args.horizons:
             for k in args.replan:
                 if k > H:
@@ -228,12 +251,15 @@ def main(args: Args) -> None:
                 cem = CEMConfig(horizon=H, n_samples=args.n_samples, n_elites=args.n_elites, n_iters=args.n_iters)
                 rate = lambda x: getattr(getattr(x[1], "dynamics", None), "max_rotation_rate", lambda: 0.0)()  # noqa: E731
                 ref = max(loaded, key=rate)  # P3: build with the fastest-rotating seed, so CG iterations suffice for all
-                suite = PlanningSuite(ref[1], ref[3], cem, episode_len=args.episode_len, replan_every=k)
+                suite = PlanningSuite(ref[1], ref[3], cem, episode_len=args.episode_len, replan_every=k,
+                                      distance_head=ref[4])
                 if ("true", H, k) not in {(r["model"], r["H"], r["k"]) for r in rows} and not cached("true", -1, H, k, "true"):
                     record({"model": "true", "seed": -1, "H": H, "k": k, "mode": "true",
                             **run_cell(suite, "true", args, None, loaded[0][3])})
-                for seed, model, probe, params in loaded:
+                for seed, model, probe, params, head in loaded:
                     suite.set_state(model)  # same graph for every seed: reuse the compiled episode
+                    if head is not None:
+                        suite.set_head(head)
                     for mode in args.modes:
                         if cached(model_name, seed, H, k, mode):
                             continue

@@ -1,0 +1,271 @@
+"""Avenue A: learn a step-counting distance d(z, z') = ‖φ(z) − φ(z')‖ on frozen encoder
+latents, for every trained world model in a folder (theory-notes §11).
+
+    uv run python scripts/train_distance.py experiments/2026-11-21-m4-variants-stage2
+    uv run python scripts/train_distance.py <variants dir> --models mlp --steps 500    # quick look
+    uv run python scripts/train_distance.py --help
+
+Training uses only frames and their order (self-supervised, like the world model):
+fresh random-policy rollouts each step, transitions (z_t, z_{t+1}) held to d ≤ 1,
+random pairs of frames pushed apart (losses/distance.py). The encoder is frozen:
+only the cost changes, the world model doesn't (§11 option a).
+
+Evaluation (ground truth, evaluation only): on a lattice of agent positions, the
+true minimum number of steps (probes/distance.py, BFS) vs
+  learned   d(φ(z(p)), φ(z(goal)))
+  latent    ‖z(p) − z(goal)‖ (the current latent planning cost)
+  straight  Chebyshev distance / step (the probe/oracle cost: ignores walls)
+scored by Spearman ρ, mean relative error (learned only, it's in steps) and greedy
+descent success from the other room.
+
+Writes experiments/YYYY-MM-DD-distance-heads[-stage<k>]/<run>/ with checkpoint/,
+config.json, metrics.jsonl, eval.json, and at the top level cost_maps.png + README.md.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import datetime
+import json
+import pathlib
+import re
+import time
+
+import jax
+import jax.numpy as jnp
+import matplotlib
+
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt  # noqa: E402
+import numpy as np  # noqa: E402
+import optax  # noqa: E402
+import orbax.checkpoint as ocp  # noqa: E402
+import tyro  # noqa: E402
+from flax import nnx  # noqa: E402
+
+from third_brain.data import default_policy, rollout_batch  # noqa: E402
+from third_brain.env import EnvState, render  # noqa: E402
+from third_brain.losses import distance_loss  # noqa: E402
+from third_brain.models import DistanceHead, encode_uint8  # noqa: E402
+from third_brain.probes import encode_all  # noqa: E402
+from third_brain.probes.distance import bfs_steps, greedy_descent, step_lattice  # noqa: E402
+from third_brain.train import env_params, load_checkpoint, load_config  # noqa: E402
+
+RUN_RE = re.compile(r"^\d{4}-\d{2}-\d{2}-(?P<model>.+)-s(?P<seed>\d+)$")
+
+
+@dataclasses.dataclass(frozen=True)
+class Args:
+    variants: tyro.conf.Positional[pathlib.Path]  # folder of trained runs (YYYY-MM-DD-<model>-s<seed>)
+    models: tuple[str, ...] = ("none", "mlp", "invariant-innov")
+    steps: int = 3000
+    batch_episodes: int = 32
+    seq_len: int = 32  # transitions per episode per step
+    n_pairs: int = 2048  # random pairs per step
+    lr: float = 1e-3
+    mu_init: float = 10.0  # penalty multiplier (Lagrange multiplier), adapted by dual ascent
+    mu_step: float = 100.0  # μ ← max(0, μ + mu_step · (penalty − tol))
+    tol: float = 1e-3  # allowed mean squared edge excess (≈ 3% excess on a typical violating edge)
+    out_dim: int = 64
+    hidden: int = 256
+    seed: int = 0
+    n_goals: int = 24  # evaluation goals (other room on stage 2)
+    n_starts: int = 40  # greedy-descent starts per goal
+    log_every: int = 100
+    out_root: pathlib.Path = pathlib.Path("experiments")
+
+
+def find_runs(folder: pathlib.Path, models) -> list[tuple[str, int, pathlib.Path]]:
+    out = []
+    for d in sorted(folder.iterdir()):
+        m = RUN_RE.match(d.name)
+        if m and m["model"] in models and (d / "checkpoint").exists():
+            out.append((m["model"], int(m["seed"]), d))
+    if not out:
+        raise SystemExit(f"no trained runs for {models} in {folder}")
+    return out
+
+
+def train_head(encoder, latent_dim: int, params, args: Args, log) -> tuple[DistanceHead, dict]:
+    head = DistanceHead(latent_dim, args.out_dim, args.hidden, rngs=nnx.Rngs(args.seed))
+    sched = optax.warmup_cosine_decay_schedule(0.0, args.lr, max(args.steps // 20, 1), args.steps, args.lr / 100)
+    opt = nnx.Optimizer(head, optax.adam(sched), wrt=nnx.Param)
+    policy = default_policy(params)
+    B, T = args.batch_episodes, args.seq_len
+
+    @nnx.jit
+    def train_step(head, opt, encoder, mu, key):
+        k_data, k_pairs = jax.random.split(key)
+        obs, _, _ = rollout_batch(k_data, params, policy, T, B)  # (B, T+1, 64, 64, 3)
+        z = jax.lax.stop_gradient(encode_uint8(encoder, obs))  # (B, T+1, D): frozen encoder
+        z_t, z_next = z[:, :-1].reshape(B * T, -1), z[:, 1:].reshape(B * T, -1)
+        flat = z.reshape(B * (T + 1), -1)
+        idx = jax.random.randint(k_pairs, (args.n_pairs, 2), 0, flat.shape[0])
+        grad_fn = nnx.value_and_grad(lambda h: distance_loss(h, z_t, z_next, flat[idx[:, 0]], flat[idx[:, 1]], mu),
+                                     has_aux=True)
+        (loss, aux), grads = grad_fn(head)
+        opt.update(head, grads)
+        return loss, aux
+
+    mu = jnp.asarray(args.mu_init)
+    key = jax.random.key(10_000 + args.seed)  # disjoint from the eval-set seed
+    t0 = time.perf_counter()
+    for i in range(args.steps):
+        loss, aux = train_step(head, opt, encoder, mu, jax.random.fold_in(key, i))
+        mu = jnp.maximum(mu + args.mu_step * (aux["penalty"] - args.tol), 0.0)  # dual ascent: up while violated, down when slack
+        if i % args.log_every == 0 or i == args.steps - 1:
+            row = {"step": i, "loss": float(loss), "mu": float(mu), **{k: float(v) for k, v in aux.items()},
+                   "seconds": time.perf_counter() - t0}
+            log(row)
+    return head, {"mu": float(mu)}
+
+
+def lattice_frames(params, xs, free):
+    cells = np.argwhere(free)  # (N, 2) indices [x, y]
+    pos = np.stack([xs[cells[:, 0]], xs[cells[:, 1]]], -1).astype(np.float32)
+
+    def frame(p):
+        st = EnvState(agent_pos=p, agent_vel=jnp.zeros(2), goal_pos=jnp.zeros(2), t=jnp.array(0))
+        return render(st, params)
+
+    return cells, pos, np.asarray(jax.vmap(frame)(jnp.asarray(pos)))
+
+
+def spearman(a, b):
+    ra, rb = np.argsort(np.argsort(a)), np.argsort(np.argsort(b))
+    return float(np.corrcoef(ra, rb)[0, 1])
+
+
+def evaluate_costs(encoder, head, params, args: Args) -> tuple[dict, dict]:
+    """Learned vs latent vs straight-line costs against true step counts on the lattice."""
+    xs, free, offsets, can = step_lattice(params)
+    cells, pos, frames = lattice_frames(params, xs, free)
+    z = encode_all(encoder, frames[None])[0]  # (N, D)
+    phi = np.asarray(jax.jit(head)(jnp.asarray(z))) if head is not None else None
+    rng = np.random.default_rng(args.seed)
+    two_rooms = params.stage == 2
+    right = np.where(pos[:, 0] > 0.5)[0] if two_rooms else np.arange(len(pos))
+    left = np.where(pos[:, 0] < 0.5)[0] if two_rooms else np.arange(len(pos))
+    goals = rng.choice(right, args.n_goals, replace=False)
+    step = params.v_max * params.dt
+    G = len(xs)
+    scores = {k: {"rho": [], "success": [], "rel": []} for k in ("learned", "latent", "straight")}
+    example = None
+    for gi, g in enumerate(goals):
+        true = bfs_steps(free, offsets, can, tuple(cells[g]))[tuple(cells.T)]  # (N,)
+        costs = {
+            "latent": ((z - z[g]) ** 2).sum(-1),
+            "straight": np.abs(pos - pos[g]).max(-1) / step,
+        }
+        if phi is not None:
+            costs["learned"] = np.sqrt(((phi - phi[g]) ** 2).sum(-1))
+        starts = rng.choice(left, args.n_starts, replace=False)
+        for name, c in costs.items():
+            ok = np.isfinite(true) & (true > 0)
+            scores[name]["rho"].append(spearman(c[left][ok[left]], true[left][ok[left]]))
+            if name == "learned":
+                scores[name]["rel"].append(float(np.mean(np.abs(c[ok] - true[ok]) / true[ok])))
+            grid = np.full((G, G), np.inf)
+            grid[tuple(cells.T)] = c
+            succ = [greedy_descent(grid, free, offsets, can, tuple(cells[s]), tuple(cells[g]), max_steps=4 * G)
+                    for s in starts]
+            scores[name]["success"].append(float(np.mean(succ)))
+        if gi == 0:
+            example = {"cells": cells, "G": G, "goal": cells[g], "true": true, **costs}
+    summary = {name: {k: (float(np.mean(v)) if v else None) for k, v in sc.items()} for name, sc in scores.items()
+               if sc["rho"]}
+    return summary, example
+
+
+def plot_maps(examples: dict, path: pathlib.Path):
+    names = list(examples)
+    panels = ["true", "straight", "latent", "learned"]
+    titles = {"true": "true steps (BFS)", "straight": "straight line (probe cost)", "latent": "‖z − z_goal‖² (latent cost)",
+              "learned": "learned d (§11)"}
+    fig, axes = plt.subplots(len(names), len(panels), figsize=(3.4 * len(panels), 3.2 * len(names)), squeeze=False)
+    for i, name in enumerate(names):
+        ex = examples[name]
+        for j, p in enumerate(panels):
+            ax = axes[i, j]
+            img = np.full((ex["G"], ex["G"]), np.nan)
+            if p in ex:
+                img[tuple(ex["cells"].T)] = ex[p]
+            ax.imshow(img.T, origin="lower", cmap="viridis")
+            ax.plot(*ex["goal"], "r*", ms=12)
+            ax.set_xticks([]), ax.set_yticks([])
+            ax.set_title(titles[p] if i == 0 else "", fontsize=9)
+            if j == 0:
+                ax.set_ylabel(name, fontsize=9)
+    fig.suptitle("cost to ★ over agent positions (one goal; colour = cost)", fontsize=11)
+    fig.tight_layout()
+    fig.savefig(path, dpi=100)
+    plt.close(fig)
+
+
+def main(args: Args) -> pathlib.Path:
+    runs = find_runs(args.variants, args.models)
+    stage = load_config(runs[0][2]).data.stage
+    base = f"{datetime.date.today():%Y-%m-%d}-distance-heads" + (f"-stage{stage}" if stage != 1 else "")
+    out, n = args.out_root / base, 2
+    while out.exists():
+        out, n = args.out_root / f"{base}-{n}", n + 1
+    out.mkdir(parents=True)
+    (out / "config.json").write_text(json.dumps({k: str(v) if isinstance(v, pathlib.Path) else v
+                                                 for k, v in dataclasses.asdict(args).items()}, indent=2))
+    print(f"devices: {jax.devices()}  ->  {out}")
+    rows, examples = [], {}
+    for model_name, seed, run in runs:
+        cfg = load_config(run)
+        encoder = load_checkpoint(cfg, run / "checkpoint").encoder
+        params = env_params(cfg)
+        d = out / run.name
+        d.mkdir()
+        (d / "config.json").write_text(json.dumps({"model_run": str(run), "latent_dim": cfg.model.latent_dim}))
+        log_f = (d / "metrics.jsonl").open("w")
+
+        def log(row):
+            log_f.write(json.dumps(row) + "\n")
+            log_f.flush()
+            print(f"  {run.name} step {row['step']:5d}  pair d {row['pair_d']:6.2f}  edge max {row['edge_max']:.2f} "
+                  f"(q99 {row['edge_q99']:.2f})  μ {row['mu']:.0f}", flush=True)
+
+        head, extra = train_head(encoder, cfg.model.latent_dim, params, args, log)
+        log_f.close()
+        ckpt = ocp.StandardCheckpointer()
+        ckpt.save((d / "checkpoint").resolve(), nnx.state(head))
+        ckpt.wait_until_finished()
+        summary, example = evaluate_costs(encoder, head, params, args)
+        (d / "eval.json").write_text(json.dumps(summary, indent=2))
+        rows.append({"model": model_name, "seed": seed, "run": run.name, **extra, **summary})
+        examples.setdefault(f"{model_name} s{seed}", example)
+        print(f"  {run.name}: " + "  ".join(f"{k} ρ {v['rho']:.2f} greedy {v['success']:.2f}" for k, v in summary.items()))
+    with (out / "summary.jsonl").open("w") as f:
+        for r in rows:
+            f.write(json.dumps(r) + "\n")
+    plot_maps({k: v for k, v in list(examples.items())[:3]}, out / "cost_maps.png")
+
+    def fmt(r, k, f):
+        v = r[k][f]
+        return "–" if v is None else f"{v:.2f}"
+
+    table = "\n".join(f"| {r['model']} | {r['seed']} | {fmt(r, 'straight', 'rho')} / {fmt(r, 'straight', 'success')} | "
+                      f"{fmt(r, 'latent', 'rho')} / {fmt(r, 'latent', 'success')} | "
+                      f"{fmt(r, 'learned', 'rho')} / {fmt(r, 'learned', 'success')} | {fmt(r, 'learned', 'rel')} |"
+                      for r in rows)
+    (out / "README.md").write_text(
+        f"# Avenue A: learned step-counting distance (theory-notes §11)\n\n"
+        f"Frozen encoders from `{args.variants}`; head: MLP {args.hidden}×2 → {args.out_dim}, ℓ2. "
+        f"{args.steps} steps, {args.batch_episodes} × {args.seq_len} transitions and {args.n_pairs} random pairs per "
+        f"step, dual ascent μ₀ = {args.mu_init}, η = {args.mu_step}, tolerance {args.tol}.\n\n"
+        "**Hypothesis:** the learned d tracks the true step count, detours included (ρ near 1, greedy descent from the "
+        "other room near 100%), where the straight-line and latent costs don't.\n\n"
+        f"Evaluation: {args.n_goals} goals" + (" in the right room, starts in the left" if stage == 2 else "") +
+        f", {args.n_starts} starts each; truth = BFS steps on a lattice of agent positions.\n\n"
+        "| model | seed | straight line ρ / greedy | latent ρ / greedy | learned ρ / greedy | learned rel. error |\n"
+        "|---|---|---|---|---|---|\n" + table + "\n\n`cost_maps.png`.\n\n**Conclusion:** (to fill in)\n")
+    print(f"-> {out}")
+    return out
+
+
+if __name__ == "__main__":
+    main(tyro.cli(Args))

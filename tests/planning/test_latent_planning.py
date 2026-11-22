@@ -102,3 +102,18 @@ def test_replan_every():
     assert summarise(true, P.goal_radius)["reached"].mean() == 1.0  # open-loop chunks still solve it with true dynamics
     with pytest.raises(ValueError):
         PlanningSuite(belief_model("mlp"), P, CEM, replan_every=CEM.horizon + 1)
+
+
+def test_distance_mode():
+    """Mode 'distance' (avenue A): the cost is a learned step count on predicted latents."""
+    from third_brain.models import DistanceHead
+
+    head = DistanceHead(8, 4, 16, rngs=nnx.Rngs(0))
+    sut = PlanningSuite(belief_model("mlp"), P, CEM, episode_len=6, distance_head=head)
+    out = sut.run("distance", jax.random.key(0), 2)
+    assert out["pos"].shape == (2, 7, 2) and np.isfinite(out["pos"]).all()
+    sut.set_head(DistanceHead(8, 4, 16, rngs=nnx.Rngs(1)))
+    out2 = sut.run("distance", jax.random.key(0), 2)
+    np.testing.assert_array_equal(out["pos"][:, 0], out2["pos"][:, 0])  # same episodes, different head
+    with pytest.raises(ValueError):
+        PlanningSuite(belief_model("mlp"), P, CEM).run("distance", jax.random.key(0), 1)
