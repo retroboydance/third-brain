@@ -32,3 +32,8 @@ Verify details (venue, year, equations) against the source before citing in a wr
 - Cover & Thomas. *Elements of Information Theory.*
 - Deisenroth, Faisal & Ong. *Mathematics for Machine Learning* (free online).
 - MiniGrid (Farama Foundation): reference for gridworld memory tasks.
+
+## Learned distances for planning (theory-notes §11)
+
+- Wang, Torralba, Isola, Zhang (2023). *Optimal Goal-Reaching Reinforcement Learning via Quasimetric Learning* (QRL). ICML. The max-subject-to-local-constraint objective; quasimetrics for irreversible dynamics.
+- Eysenbach, Salakhutdinov, Levine (2019). *Search on the Replay Buffer: Bridging Planning and Reinforcement Learning* (SoRB). NeurIPS. Graph search over replay states with a learned distance (avenue B).

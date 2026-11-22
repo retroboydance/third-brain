@@ -15,7 +15,7 @@ MODULES = sorted(p.stem for p in CHECKS.glob("s[0-9]*_*.py"))
 
 
 def test_all_sections_have_checks():
-    assert [m.split("_")[0] for m in MODULES] == ["s1", "s2", "s3", "s4", "s5", "s6"]
+    assert sorted(int(m.split("_")[0][1:]) for m in MODULES) == [1, 2, 3, 4, 5, 6, 11]
 
 
 @pytest.mark.parametrize("name", MODULES)

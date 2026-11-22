@@ -161,3 +161,54 @@ An earlier version of this argument assumed s = ρ x̃ + independent Gaussian no
 **Consequences.** M2's "R² > 0.9" target is achievable but within 0.055 of a hard ceiling, and needs a very specific nonlinear shape along one direction. A nonlinear probe has no such ceiling (5-NN: R² = 0.999 in the M2 run). For later stages, variables with Gaussian-like distributions are not limited this way; bounded, uniform-ish ones (positions in a box) are.
 
 **Related, for planning (M3) [measured, not derived].** In the same run, latent distance ‖z(p) − z(q)‖² rises with physical distance only until the agent discs stop overlapping (≈ 0.1–0.2), then plateaus near 2D (two independent N(0, I) samples) and even falls. Images of non-overlapping discs are equally different, a one-step loss (moves ≤ 0.05) teaches no long-range geometry, and SIGReg spreads such frames out like independent samples. A goal cost ‖ẑ − z_goal‖² then only "sees" the goal from nearby. [open: does multi-step prediction (K > 1), a lower λ, or a different cost fix this?]
+
+## §11 A planning cost that counts steps [established theorem; design consequences measured]
+
+*Why (B3, stage 2).* Planning failed mainly through the cost, not the model: even the true dynamics with a straight-line cost reach only 71–88% of goals in the other room, because pushing against the wall reduces straight-line distance. The cost we want is the number of steps to the goal along the best route, d_G. We can't compute it (it needs the dynamics and a search), but we can learn it from the same random trajectories the world model trains on.
+
+*Intuition.* Think of distances as elastic strings between states. Every observed transition s → s′ is a rope of length 1: the two ends can't be further apart than one step. Now pull every pair of states apart as far as the ropes allow. Two states in the same room are held close by short chains of ropes; two states on opposite sides of the wall can only be held via chains through the doorway, so they end up as far apart as the detour is long. The tightest chain is the shortest path.
+
+**Theorem.** Let G = (V, E) be the transition graph (edges = possible one-step moves). Among all functions d: V × V → [0, ∞) that satisfy
+
+  (i) d(u, v) ≤ 1 for every edge (u, v) ∈ E, and
+  (ii) the triangle inequality d(u, w) ≤ d(u, v) + d(v, w),
+
+the pointwise largest is the shortest-path distance d_G (number of steps on a shortest path).
+
+*Proof, step by step.*
+1. d_G is feasible: an edge is a path of one step, so d_G(u, v) ≤ 1 on edges (i); and a shortest path u → v followed by one v → w is *a* path u → w, so d_G(u, w) ≤ d_G(u, v) + d_G(v, w) (ii).
+2. Any feasible d is below d_G: take a shortest path u = v₀, v₁, …, v_k = w, so k = d_G(u, w). Applying (ii) k − 1 times, d(u, w) ≤ Σᵢ d(vᵢ, vᵢ₊₁), and by (i) each term is ≤ 1, so d(u, w) ≤ k = d_G(u, w).
+3. So d_G is feasible and dominates every feasible d: it is the maximum. ∎
+
+With slack: if d is a metric with d ≤ 1 + ε on edges, the same argument gives d ≤ (1 + ε) d_G. Source: folklore in metric geometry; used for goal-reaching RL as quasimetric RL (Wang et al. 2023, "Optimal Goal-Reaching Reinforcement Learning via Quasimetric Learning").
+
+*How to learn it.* Parameterise d(s, g) = ‖φ(s) − φ(g)‖ for a learned map φ. A norm of a difference is symmetric and satisfies (ii) automatically, so only (i) and "as large as possible" need training:
+
+  maximise  E_{(s, g) random pairs} d(s, g)   subject to   E_{(s, s′) transitions} relu(d(s, s′) − 1)² ≈ 0,
+
+solved with a penalty whose multiplier rises while the constraint is violated (dual ascent). Only frames and their time order are used: no ground truth, no rewards.
+
+**Numerical check** (`scripts/checks/s11_temporal_distance.py`; 21 × 21 two-room grid, king moves, doorway of 4 cells; φ a free 64-d table per cell; 12 goals in the right room, starts in the left room):
+
+| cost to goal | greedy descent reaches the goal | Spearman ρ with d_G | mean relative error |
+|---|---|---|---|
+| shortest path d_G | 100% | 1 | 0 |
+| straight line (ignores the wall) | 18% | 0.71 | 0.14 |
+| random-walk hitting time | 100% | 0.85 | (other units) |
+| learned, ℓ∞ norm | 91% | 0.92 | 0.04 |
+| learned, ℓ2 norm | **100%** | **0.96** | 0.07 |
+
+Both learned metrics stay below (1 + ε) d_G everywhere (ε ≈ 0.05, the penalty's slack), as the theorem requires.
+
+*What the check says for the design.*
+- **ℓ2, not ℓ∞.** ℓ∞ fits the values better (every finite metric embeds exactly in ℓ∞: Fréchet's embedding φ_k(u) = d(u, a_k)), but a max of coordinates is flat in most directions, so greedy descent stalls on ties (91%). ℓ2 is smooth and ranks neighbours consistently, which is what CEM needs.
+- **Not time-gap regression.** Regressing the time between two frames of a random-policy episode estimates random-walk times. The hitting time is a valid descent potential (h(u) = 1 + mean over neighbours of h, so some neighbour is always lower), but it is badly distorted at bottlenecks: almost flat across the far room (ρ = 0.85), so the planner can't tell near from far there.
+- **Units.** d counts the fastest observed transitions. The random policy often moves at full speed (clipped OU actions), so one unit ≈ one full-speed step; slower transitions are just non-binding constraints.
+- **Reversible dynamics only.** Stages 1–2 are reversible, so a symmetric d is right. Irreversible events (picking up a key, stage 5) need an asymmetric quasimetric. [open]
+
+**Where SIGReg comes in [conjecture].** Under SIGReg, z ~ N(0, I_D), and two unrelated frames have ‖z − z′‖² ≈ 2D with spread O(√D) (§1): every far pair looks equally far. That is the plateau M3 found, and why ‖ẑ − z_goal‖ only sees the goal from nearby. A step-counting d needs far pairs at *graded* distances, so φ must undo the concentration. Two ways to use §11:
+  (a) **frozen encoder:** train φ as a head on fixed latents. Changes only the cost; the world model and its SIGReg geometry are untouched. Clean comparison with the B3 runs.
+  (b) **joint:** let the d-objective shape z itself. This pulls against SIGReg (graded distances vs. a concentrated shell), so the interesting question is whether a λ exists that serves both.
+Start with (a).
+
+**Imagined latents [open].** φ is trained on real latents; the planner applies it to predicted ẑ. If ẑ drifts off the manifold of real latents, d(ẑ, z_g) is extrapolation. This is the one place where the drift measured in H1 could matter for planning again.
