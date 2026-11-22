@@ -207,7 +207,8 @@ def main(args: Args) -> pathlib.Path:
     data_cfg = load_config(runs[0][2]).data
     stage = data_cfg.stage
     base = f"{datetime.date.today():%Y-%m-%d}-distance-heads" + (f"-stage{stage}" if stage != 1 else "") + \
-        (f"-{data_cfg.layout}" if stage == 2 and data_cfg.layout != "two_rooms" else "")
+        (f"-{data_cfg.layout}" if stage == 2 and data_cfg.layout != "two_rooms" else "") + \
+        (f"-reflect{data_cfg.reflect_prob:g}" if data_cfg.reflect_prob != 1.0 else "")
     out, n = args.out_root / base, 2
     while out.exists():
         out, n = args.out_root / f"{base}-{n}", n + 1
