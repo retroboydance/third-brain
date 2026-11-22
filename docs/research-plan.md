@@ -18,6 +18,8 @@ Background: the family of all Markov kernels with N(0, I) as stationary distribu
 
 - **H6 — Parameter efficiency.** *(Added after B3.)* As tasks get harder, P3's structured recurrence scales better per parameter than P0's MLP recurrence (P3's update has ≈ 12k parameters vs ≈ 116k for P0 at D = 64). Counter-pressure: P3's update is linear in b, so nonlinear memory logic must live in the head, or need a larger D (rotation generators grow as D²). *Test:* P0 and P3 + innovation at 3–4 sizes each on stages 2–5; accuracy and planning vs parameter count (and training compute).
 
+- **Avenue A — learned step-distance cost.** *(Added after B3.)* Planning on stage 2 was limited by the cost (straight-line or latent distance), not the model. A distance d = ‖φ(z) − φ(z′)‖ trained to be ≤ 1 per step and otherwise maximal (theory-notes §11) should follow detours. *Result (`experiments/2026-11-22-distance-heads-stage2`, `experiments/2026-11-22-m4-planning-stage2`): ρ = 0.91 with true steps, greedy descent 100%; planning success 0.91–1.00 at every horizon, above the true-dynamics oracle with straight-line cost (0.71–0.88) and 98–100% already at H = 8. World model barely matters.*
+
 Each hypothesis can fail; a clean negative result counts.
 
 ## Queue (after M2 findings, 2026-11-20)

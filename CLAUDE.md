@@ -108,4 +108,5 @@ uv run python scripts/viz/watch_latent_planner.py experiments/<run>  # watch ima
 - Stage 2 H3: cost geometry dominates (true-dynamics oracle 71–88% with Euclidean cost); predictor choice barely matters; narrow P3 + innovation edge with latent cost at H ≥ 32, k = 1.
 - Avenue C (T = 64 windows): gap narrows, P0 still ahead; P3 left for the memory stages (H2).
 - Avenue A: theory §11 + check s11; distance head, training script and planning mode `distance` written and tested.
-- **Next:** train distance heads on the stage 2 encoders, then stage 2 planning with mode `distance`; then subgoals (B).
+- Avenue A result: learned distance cost plans at 0.91–1.00 on stage 2 at every horizon (true-dynamics oracle with straight-line cost: 0.71–0.88; 98–100% already at H = 8).
+- **Next (proposed):** harder layouts (mazes, long detours) to stress the learned cost; quasimetric for irreversible events; §11 option (b), joint training vs SIGReg.
