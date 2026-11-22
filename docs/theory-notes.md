@@ -212,3 +212,38 @@ Both learned metrics stay below (1 + ε) d_G everywhere (ε ≈ 0.05, the penalt
 Start with (a).
 
 **Imagined latents [open].** φ is trained on real latents; the planner applies it to predicted ẑ. If ẑ drifts off the manifold of real latents, d(ẑ, z_g) is extrapolation. This is the one place where the drift measured in H1 could matter for planning again.
+
+## §12 Irreversible events: when the distance must be asymmetric [established theorem; design consequences measured]
+
+*Why.* Picking up a key, opening a door, dropping off a ledge: some steps can't be undone. Then the number of steps from u to w and from w to u differ, and one of them may be infinite. §11 used a symmetric d; does it still work?
+
+*Intuition.* The ropes of §11 become one-way: an observed transition s → s′ ties s′ to be at most one step *after* s, but says nothing about getting back. A symmetric d forces every rope to work both ways, so it invents return routes that don't exist.
+
+**Theorem (§11 for directed graphs).** Let G be a directed transition graph. Among all d: V × V → [0, ∞] with (i) d(u, v) ≤ 1 for every edge u → v and (ii) the triangle inequality, the pointwise largest is the directed shortest-path count d_G (∞ where w is unreachable from u). *Proof:* word for word §11 — symmetry was never used: d_G is feasible, and along a directed shortest path of k steps, (ii) and (i) give d(u, w) ≤ k. ∎ A d with (ii) and d(u, u) = 0 but without symmetry is a **quasimetric**.
+
+**A form that is always a quasimetric** (the metric-plus-asymmetric-residual shape of MRN, Liu et al. 2023):
+
+  d(x, y) = ‖φ(x) − φ(y)‖₂ + max_i relu(ψ_i(x) − ψ_i(y)).
+
+1. The first term is a metric (§11).
+2. relu(a − c) ≤ relu(a − b) + relu(b − c) for real a, b, c (if a ≤ c the left side is 0; otherwise a − c = (a − b) + (b − c) ≤ relu(a − b) + relu(b − c)). So each relu(ψ_i(x) − ψ_i(y)) satisfies the triangle inequality; a maximum and a sum of such terms do too.
+3. *It can represent any finite quasimetric exactly* (directed Fréchet embedding): take ψ_k(x) = d(x, a_k) for anchors a_k = every state. Then relu(d(x, y) − d(y, y)) = d(x, y) at the anchor a_k = y, and for any anchor d(x, a) − d(y, a) ≤ d(x, y) by the triangle inequality, so the maximum is exactly d(x, y). (Unreachable pairs: replace ∞ by a large constant; the argument still holds for reachable pairs.)
+
+*Training.* As §11, but unreachable pairs would be pushed to infinity, so the pair term saturates: maximise E[c · tanh(d / c)] with c = 4× the largest reachable distance.
+
+**Numerical check** (`scripts/checks/s12_quasimetric.py`; 15 × 15 grids, king moves; free tables φ, ψ ∈ ℝ³²):
+
+| | true directed steps | learned symmetric ℓ2 | learned asymmetric |
+|---|---|---|---|
+| **key and door** (door opens once the key is taken): greedy descent, no key in the left room → right room | 100% | **100%** | **100%** |
+| key and door: unreachable pairs placed beyond the largest reachable distance | — | 75% | **99.9%** |
+| key and door: Spearman ρ on reachable pairs | 1 | 0.94 | **0.98** |
+| **one-way gate** (passable left → right only), greedy descent right → left | 100% | **0%** | **100%** |
+| one-way gate: Spearman ρ | 1 | 0.88 | **0.98** |
+
+The asymmetric distance stays below (1 + ε) d_G on every reachable pair (ε = 0.15), as the theorem requires.
+
+*What the check says — candidly.*
+- **For key-and-door goal reaching, a symmetric distance is enough.** The only way from "no key" to "key" states is through the key, in both the directed and the undirected graph, so every route the planner asks about (towards a goal *with* the key) has the same length either way. The symmetric distance is wrong only for questions planning doesn't ask (getting the key back), where it misses that they're impossible.
+- **Asymmetry matters when an irreversible step is a shortcut.** With a one-way gate, the symmetric distance believes the gate also works backwards, and greedy descent from the far side walks into it and stalls (0%). The asymmetric form goes the long way round (100%).
+- So the environment that tests §12 needs a **one-way passage** (or a door that closes behind you), not only a key. Key and door still matter for memory (stage 5) and irreversibility of state.

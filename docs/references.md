@@ -36,4 +36,5 @@ Verify details (venue, year, equations) against the source before citing in a wr
 ## Learned distances for planning (theory-notes §11)
 
 - Wang, Torralba, Isola, Zhang (2023). *Optimal Goal-Reaching Reinforcement Learning via Quasimetric Learning* (QRL). ICML. The max-subject-to-local-constraint objective; quasimetrics for irreversible dynamics.
+- Liu, Feng, Liu, Stone (2023). *Metric Residual Networks for Sample Efficient Goal-Conditioned Reinforcement Learning* (MRN). AAAI; arXiv:2208.08133. The symmetric + max-relu asymmetric distance (§12).
 - Eysenbach, Salakhutdinov, Levine (2019). *Search on the Replay Buffer: Bridging Planning and Reinforcement Learning* (SoRB). NeurIPS. Graph search over replay states with a learned distance (avenue B).
