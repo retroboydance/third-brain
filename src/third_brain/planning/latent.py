@@ -23,6 +23,7 @@ from typing import Any, Callable, Literal
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 from flax import nnx
 
 from third_brain.env import EnvParams, goal_observation, reset, step
@@ -32,8 +33,8 @@ from third_brain.models.predictors.recurrent import cg_iters_for
 from third_brain.planning.cem import CEMConfig, cem_plan
 from third_brain.planning.common import goal_cost
 
-Mode = Literal["latent", "probe", "true", "distance"]
-MODES: tuple[Mode, ...] = ("latent", "probe", "true")  # "distance" too, when the suite is given a distance head
+Mode = Literal["latent", "probe", "true", "distance", "true_distance"]
+MODES: tuple[Mode, ...] = ("latent", "probe", "true")  # + "distance", "true_distance" when given a distance head
 
 
 def probe_to_pytree(probe) -> dict[str, jax.Array]:
@@ -155,7 +156,38 @@ class PlanningSuite:
                 return step_cost(d)
 
             self.distance_cost = distance_cost
-            modes = (*MODES, "distance")
+
+            # Diagnostic "true_distance": true dynamics, learned cost. φ of true positions is looked up
+            # (bilinearly) on a lattice of rendered, encoded frames, so no rendering inside the planner.
+            from third_brain.env import EnvState, render
+            from third_brain.probes.distance import step_lattice
+
+            xs = step_lattice(env_params)[0]
+            self._lattice_x0, self._lattice_c, G = float(xs[0]), float(xs[1] - xs[0]), len(xs)
+            pos = np.stack(np.meshgrid(xs, xs, indexing="ij"), -1).reshape(-1, 2).astype(np.float32)  # (G², 2)
+            frames = jax.vmap(lambda q: render(EnvState(agent_pos=q, agent_vel=jnp.zeros(2), goal_pos=jnp.zeros(2),
+                                                        t=jnp.array(0)), env_params))(jnp.asarray(pos))
+            self._lattice_frames = frames  # (G², 64, 64, 3) uint8; positions inside walls never get looked up
+
+            def phi_grid(state, head_state):
+                z = encode(state, frames)  # (G², D)
+                return nnx.merge(head_graphdef, head_state)(z).reshape(G, G, -1)  # (G, G, m)
+
+            x0, c = self._lattice_x0, self._lattice_c
+
+            def lookup(grid, p):  # (G, G, m), (..., 2) -> (..., m), bilinear
+                u = jnp.clip((p - x0) / c, 0, G - 1 - 1e-4)
+                i, f = jnp.floor(u).astype(jnp.int32), u - jnp.floor(u)
+                g00, g10 = grid[i[..., 0], i[..., 1]], grid[i[..., 0] + 1, i[..., 1]]
+                g01, g11 = grid[i[..., 0], i[..., 1] + 1], grid[i[..., 0] + 1, i[..., 1] + 1]
+                fx, fy = f[..., :1], f[..., 1:]
+                return (1 - fx) * (1 - fy) * g00 + fx * (1 - fy) * g10 + (1 - fx) * fy * g01 + fx * fy * g11
+
+            def lattice_cost(positions, actions, goal):
+                return step_cost(pair_distance(lookup(goal["grid"], positions), goal["phi"]))
+
+            self._phi_grid, self._lookup, self.lattice_cost = jax.jit(phi_grid), lookup, lattice_cost
+            modes = (*MODES, "distance", "true_distance")
         self._run = {m: jax.jit(functools.partial(self._episodes, m), static_argnames="n") for m in modes}
 
     def set_state(self, model: Any) -> None:
@@ -176,6 +208,9 @@ class PlanningSuite:
         if mode == "distance":
             phi_goal = nnx.merge(self.head_graphdef, head_state)(z_goal)
             return self.model_rollout, self.distance_cost, state, start, {"phi": phi_goal, "head": head_state}
+        if mode == "true_distance":  # `probe` carries the φ lattice here (see run)
+            goal = {"grid": probe["grid"], "phi": self._lookup(probe["grid"], env_state.goal_pos)}
+            return self.true_rollout, self.lattice_cost, None, env_state.agent_pos, goal
         if mode == "latent":
             return self.model_rollout, latent_cost, state, start, {"z": z_goal}
         if mode == "probe":
@@ -228,8 +263,10 @@ class PlanningSuite:
         if mode == "probe" and probe is None:
             raise ValueError("mode 'probe' needs a probe (probe_to_pytree(fit_ridge(...)))")
         dummy = {"x_mean": jnp.zeros(1), "x_std": jnp.ones(1), "y_mean": jnp.zeros(2), "W": jnp.zeros((1, 2))}
-        if mode == "distance" and self.head_state is None:
-            raise ValueError("mode 'distance' needs PlanningSuite(..., distance_head=head)")
+        if mode in ("distance", "true_distance") and self.head_state is None:
+            raise ValueError(f"mode {mode!r} needs PlanningSuite(..., distance_head=head)")
+        if mode == "true_distance":
+            probe = {"grid": self._phi_grid(self.state, self.head_state)}
         return self._run[mode](key, self.state, probe if probe is not None else dummy, self.head_state, n=n)
 
 

@@ -258,8 +258,8 @@ def write_readme(out: pathlib.Path, rows: list[dict], args: Args, runs) -> None:
 
 def main(args: Args) -> None:
     runs = find_runs(args.variants, args.models, args.seeds)
-    if ("distance" in args.modes) != (args.distance_heads is not None):
-        raise SystemExit("mode 'distance' and --distance-heads go together")
+    if bool({"distance", "true_distance"} & set(args.modes)) != (args.distance_heads is not None):
+        raise SystemExit("modes 'distance' / 'true_distance' and --distance-heads go together")
     data_cfg = load_config(runs[args.models[0]][0][1]).data
     base = f"{datetime.date.today():%Y-%m-%d}-m4-planning" + (f"-stage{data_cfg.stage}" if data_cfg.stage != 1 else "") + \
         (f"-{data_cfg.layout}" if data_cfg.stage == 2 and data_cfg.layout != "two_rooms" else "")

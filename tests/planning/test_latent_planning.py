@@ -117,3 +117,20 @@ def test_distance_mode():
     np.testing.assert_array_equal(out["pos"][:, 0], out2["pos"][:, 0])  # same episodes, different head
     with pytest.raises(ValueError):
         PlanningSuite(belief_model("mlp"), P, CEM).run("distance", jax.random.key(0), 1)
+
+
+def test_true_distance_mode_and_lookup():
+    """Diagnostic 'true_distance': true dynamics + learned cost through a φ lattice. The bilinear lookup
+    reproduces φ exactly at lattice points."""
+    from third_brain.models import DistanceHead
+
+    head = DistanceHead(8, 4, 16, rngs=nnx.Rngs(0))
+    sut = PlanningSuite(belief_model("mlp"), P, CEM, episode_len=5, distance_head=head)
+    grid = sut._phi_grid(sut.state, sut.head_state)  # (G, G, 4)
+    x0, c = sut._lattice_x0, sut._lattice_c
+    p = jnp.array([x0 + 3 * c, x0 + 5 * c])
+    np.testing.assert_allclose(sut._lookup(grid, p), grid[3, 5], atol=1e-5)
+    mid = sut._lookup(grid, jnp.array([x0 + 3.5 * c, x0 + 5 * c]))
+    np.testing.assert_allclose(mid, (grid[3, 5] + grid[4, 5]) / 2, atol=1e-5)
+    out = sut.run("true_distance", jax.random.key(0), 2)
+    assert out["pos"].shape == (2, 6, 2)
