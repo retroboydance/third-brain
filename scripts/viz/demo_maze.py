@@ -70,6 +70,10 @@ class Args:
     out_root: pathlib.Path = pathlib.Path("experiments")
     out: pathlib.Path | None = None  # reuse this folder: episodes already saved there are loaded, not rerun
     only: tuple[str, ...] = ()  # run just these panels (model names or "before") and stop; combine later
+    compare: pathlib.Path | None = None  # a second variants folder (e.g. older data) shown as extra panels
+    compare_heads: pathlib.Path | None = None  # its distance heads
+    compare_label: str = "old data"  # suffix for those panels' titles
+    label: str = ""  # suffix for the main panels' titles (e.g. "collision data")
 
 
 def run_episode(args, run_dir, mode, head):
@@ -166,7 +170,17 @@ def main(args: Args) -> pathlib.Path:
         m = re.match(r"^\d{4}-\d{2}-\d{2}-(?P<model>.+)-s(?P<seed>\d+)$", d.name)
         if m and int(m["seed"]) == args.seed and m["model"] in (*args.models, "mlp"):
             runs[m["model"]] = d
-    panels = [(m, runs[m], "distance") for m in args.models] + ([("before", runs["mlp"], "latent")] if args.before else [])
+    panels = [(m, runs[m], "distance", args.heads) for m in args.models] + \
+        ([("before", runs["mlp"], "latent", args.heads)] if args.before else [])
+    if args.compare is not None:
+        found = {}
+        for d in sorted(args.compare.iterdir()):
+            mm = re.match(r"^\d{4}-\d{2}-\d{2}-(?P<model>.+)-s(?P<seed>\d+)$", d.name)
+            if mm and int(mm["seed"]) == args.seed and mm["model"] in args.models:
+                found[mm["model"]] = d
+        panels += [(f"{m}-compare", found[m], "distance", args.compare_heads) for m in args.models if m in found]
+    title = lambda name: (NAMES.get(name.removesuffix("-compare"), name) + (f" · {args.compare_label}" if name.endswith("-compare")  # noqa: E731
+                          else (f" · {args.label}" if args.label and name != "before" else "")))
     if args.out is None:
         base = f"{datetime.date.today():%Y-%m-%d}-demo-maze"
         out, n = args.out_root / base, 2
@@ -176,7 +190,7 @@ def main(args: Args) -> pathlib.Path:
         out = args.out
     (out / "episodes").mkdir(parents=True, exist_ok=True)
     eps, names = [], []
-    for name, run_dir, mode in panels:
+    for name, run_dir, mode, heads in panels:
         if args.only and name not in args.only:
             continue
         cfg = load_config(run_dir)
@@ -186,15 +200,15 @@ def main(args: Args) -> pathlib.Path:
             ep = {"path": f["path"], "plans": list(f["plans"]), "reached": bool(f["reached"]), "steps": int(f["steps"]),
                   "params": env_params(cfg)}
         else:
-            head = load_distance_head(args.heads, run_dir.name, cfg.model.latent_dim)
-            print(f"{NAMES.get(name, name)} ({mode} cost) ...", flush=True)
+            head = load_distance_head(heads, run_dir.name, cfg.model.latent_dim)
+            print(f"{title(name)} ({mode} cost) ...", flush=True)
             ep = run_episode(args, run_dir, mode, head)
             np.savez_compressed(cache, path=ep["path"], plans=np.array(ep["plans"]), reached=ep["reached"],
                                 steps=ep["steps"])
-        print(f"  {NAMES.get(name, name)}: {'reached' if ep['reached'] else 'not reached'} in {ep['steps']} steps",
+        print(f"  {title(name)}: {'reached' if ep['reached'] else 'not reached'} in {ep['steps']} steps",
               flush=True)
         eps.append(ep)
-        names.append(NAMES.get(name, name))
+        names.append(title(name))
     if args.only:
         return out
 
@@ -207,8 +221,8 @@ def main(args: Args) -> pathlib.Path:
     fig = make_gif(eps, names, args.goal, out / "maze_all.gif", args.fps, footer)
     fig.savefig(out / "final.png", dpi=110)
     plt.close(fig)
-    for (name, _, _), ep in zip(panels, eps):
-        plt.close(make_gif([ep], [NAMES.get(name, name)], args.goal, out / f"maze_{name}.gif", args.fps,
+    for (name, _, _, _), ep in zip(panels, eps):
+        plt.close(make_gif([ep], [title(name)], args.goal, out / f"maze_{name}.gif", args.fps,
                            f"★ goal · blue: path so far · red dashes: imagined route · shortest: {shortest} steps"))
     (out / "config.json").write_text(json.dumps({k: str(v) if isinstance(v, pathlib.Path) else v
                                                  for k, v in dataclasses.asdict(args).items()}, indent=2))
