@@ -37,6 +37,11 @@ class OUPolicy:
     Interior walls (`walls`, stage 2) get the same treatment: a component of u
     pushing into a touched wall flips. Build with `default_policy(params)` so
     r_agent and walls match the environment.
+
+    reflect_prob < 1: a push into an edge or wall is reflected only with this probability per
+    step, so the data also contains the agent pushing against walls and *not* moving, which
+    is what teaches a world model that walls block (maze diagnostic: imagined routes went
+    through walls).
     """
 
     rho: float = 0.9
@@ -46,6 +51,7 @@ class OUPolicy:
     r_agent: float = 0.05  # used only by `reflect`; must match EnvParams.r_agent
     action_dim: int = 2
     walls: tuple = ()  # used only by `reflect`; must match EnvParams.walls
+    reflect_prob: float = 1.0  # each touch reflects with this probability; < 1 keeps some pushes into walls
 
     def init(self, key: jax.Array) -> jax.Array:
         return self.sigma * jax.random.normal(key, (self.action_dim,))
@@ -53,18 +59,21 @@ class OUPolicy:
     def act(self, key, carry, obs, state):
         del obs
         k_noise, k_mix, k_iid = jax.random.split(key, 3)
+        # Separate stream (fold_in), so reflect_prob = 1 leaves every existing episode bit-identical.
+        keep = (jax.random.uniform(jax.random.fold_in(key, 7), (self.action_dim,)) < self.reflect_prob
+                if self.reflect_prob < 1 else True)
         if self.reflect:  # static flag
             # At an edge, an outward push does nothing for many steps (the OU state changes slowly),
             # so the agent sits pinned there. Reflect the pushing component instead, like a ball.
             p = state.agent_pos
             low = (p <= self.r_agent + 1e-4) & (carry < 0)
             high = (p >= 1 - self.r_agent - 1e-4) & (carry > 0)
-            carry = jnp.where(low | high, -carry, carry)
+            carry = jnp.where((low | high) & keep, -carry, carry)
             if self.walls:  # static
                 walls = jnp.asarray(self.walls, jnp.float32).reshape(-1, 4)
                 n = wall_contact_normals(p, walls, self.r_agent)  # (W, 2), away from each touched wall
                 into = jnp.any((n * carry < 0) & (jnp.abs(n) > 1e-6), axis=0)  # (2,) pushing into a wall
-                carry = jnp.where(into, -carry, carry)
+                carry = jnp.where(into & keep, -carry, carry)
         a = jnp.clip(carry, -1.0, 1.0)
         a = jnp.where(jax.random.uniform(k_mix) < self.p_iid, jax.random.uniform(k_iid, (self.action_dim,), minval=-1.0, maxval=1.0), a)
         u = self.rho * carry + self.sigma * jnp.sqrt(1 - self.rho**2) * jax.random.normal(k_noise, (self.action_dim,))

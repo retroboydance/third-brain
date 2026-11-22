@@ -108,3 +108,20 @@ def test_serpentine_maze():
     assert (np.diff(corridor, axis=1) != 0).any(1).mean() > 0.4  # the data policy passes the openings
     with pytest.raises(ValueError):
         make_params(2, layout="spiral")
+
+
+def test_reflect_prob():
+    """reflect_prob = 1 is bit-identical to the default policy; < 1 keeps pushes into walls (agent pinned)."""
+    import dataclasses as dc
+
+    p = make_params(2, layout="serpentine")
+    pol = default_policy(p)
+    a = rollout_batch(jax.random.key(8), p, pol, None, 8)
+    b = rollout_batch(jax.random.key(8), p, dc.replace(pol, reflect_prob=1.0), None, 8)
+    np.testing.assert_array_equal(np.asarray(a[1]), np.asarray(b[1]))
+
+    def pinned(policy):
+        _, _, gt = rollout_batch(jax.random.key(9), p, policy, None, 128)
+        return (np.linalg.norm(np.diff(np.asarray(gt.agent_pos), axis=1), axis=-1) < 1e-3).mean()
+
+    assert pinned(dc.replace(pol, reflect_prob=0.0)) > pinned(dc.replace(pol, reflect_prob=0.5)) > 2 * pinned(pol)

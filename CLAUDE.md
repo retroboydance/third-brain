@@ -111,4 +111,5 @@ uv run python scripts/viz/watch_latent_planner.py experiments/<run>  # watch ima
 - Avenue A result: learned distance cost plans at 0.91–1.00 on stage 2 at every horizon (true-dynamics oracle with straight-line cost: 0.71–0.88; 98–100% already at H = 8).
 - Maze layout (`serpentine`) added; planning reports success vs true step count.
 - Maze: learned cost + true dynamics 94–100% (100% at H = 8); learned world models 0.35–0.62: the bottleneck is now imagination through walls. P3 + innovation ahead at H = 16–32, behind at 64 (3 seeds).
-- **Next (proposed):** world models that respect walls in imagination; path directness across episodes (owner's observation from the demo); quasimetric for irreversible events; §11 option (b).
+- Ghosting measured: maze models imagine through walls (22% of rollouts at 8 steps, 55% at 32). Data option `reflect_prob` added.
+- **Next:** retrain maze models with reflect_prob 0.5, measure ghosting and planning; then quasimetric for irreversible events (keys/doors); later path directness, §11 option (b).

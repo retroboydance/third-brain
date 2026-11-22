@@ -33,6 +33,8 @@ def _describe(params: EnvParams, policy: Any, seed: int, n: int, T: int) -> dict
     policy_desc = {"type": type(policy).__name__, **dataclasses.asdict(policy)}
     if not policy_desc.get("walls", True):  # sets cached before policies knew about walls stay valid
         policy_desc.pop("walls")
+    if policy_desc.get("reflect_prob", 1.0) == 1.0:  # likewise for reflect_prob
+        policy_desc.pop("reflect_prob", None)
     p = dataclasses.asdict(params)
     if params.goal_mode == "any":  # likewise for goal_mode (goals aren't in eval sets anyway)
         p.pop("goal_mode")

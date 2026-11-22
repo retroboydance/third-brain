@@ -178,9 +178,10 @@ def main(cfg: TrainConfig) -> pathlib.Path:
     out = new_run_dir(cfg)
     (out / "config.json").write_text(json.dumps(to_jsonable(dataclasses.asdict(cfg)), indent=2))
     envp = env_params(cfg)
-    policy = default_policy(envp)
+    policy = default_policy(envp)  # the eval set always uses the default policy, so runs stay comparable
     eval_obs, eval_actions, eval_gt = load_or_make_eval_set(envp, policy, cfg.data.eval_seed,
                                                             cfg.data.eval_episodes)
+    policy = dataclasses.replace(policy, reflect_prob=cfg.data.reflect_prob)  # training data
     print(f"devices: {jax.devices()}  ->  {out}")
 
     key = jax.random.key(cfg.seed)
