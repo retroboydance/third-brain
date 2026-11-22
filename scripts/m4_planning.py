@@ -58,6 +58,7 @@ RUN_RE = re.compile(r"^\d{4}-\d{2}-\d{2}-(?P<model>.+)-s(?P<seed>\d+)$")
 class Args:
     variants: tyro.conf.Positional[pathlib.Path]  # folder of trained runs named YYYY-MM-DD-<model>-s<seed>
     models: tuple[str, ...] = ("mlp", "invariant", "invariant-innov")
+    seeds: tuple[int, ...] | None = None  # only these seeds (default: every trained seed)
     horizons: tuple[int, ...] = (8, 16, 32)
     replan: tuple[int, ...] = (1, 8)  # replan every k steps (k = 1: ordinary MPC)
     modes: tuple[str, ...] = ("latent", "probe")
@@ -103,11 +104,11 @@ def load_distance_head(folder: pathlib.Path, run_name: str, latent_dim: int):
     return head
 
 
-def find_runs(folder: pathlib.Path, models) -> dict[str, list[tuple[int, pathlib.Path]]]:
+def find_runs(folder: pathlib.Path, models, seeds=None) -> dict[str, list[tuple[int, pathlib.Path]]]:
     runs = collections.defaultdict(list)
     for d in sorted(folder.iterdir()):
         m = RUN_RE.match(d.name)
-        if m and m["model"] in models and (d / "checkpoint").exists():
+        if m and m["model"] in models and (d / "checkpoint").exists() and (seeds is None or int(m["seed"]) in seeds):
             runs[m["model"]].append((int(m["seed"]), d))
     missing = [m for m in models if m not in runs]
     if missing:
@@ -125,9 +126,32 @@ def run_cell(suite, mode, args, probe, params):
     min_steps = np.maximum(np.ceil(np.maximum(s["start_dist"] - params.goal_radius, 0) / (params.v_max * params.dt)), 1)
     eff = np.where(s["reached"], np.minimum(min_steps / np.maximum(s["steps_to_goal"], 1), 1), 0.0)
     r = s["reached"]
+    steps = true_steps(params, o["pos"][:, 0], o["goal"])  # (n,) evaluation only
+    by_steps = {f"{lo}-{hi}": float(r[(steps >= lo) & (steps < hi)].mean()) if ((steps >= lo) & (steps < hi)).any()
+                else None for lo, hi in STEP_BINS}
     return {"success": float(r.mean()), "final_dist": float(s["final_dist"].mean()),
             "efficiency": float(eff[r].mean()) if r.any() else None,
-            "median_steps": float(np.median(s["steps_to_goal"][r])) if r.any() else None}
+            "median_steps": float(np.median(s["steps_to_goal"][r])) if r.any() else None,
+            "success_by_true_steps": by_steps, "mean_true_steps": float(steps.mean())}
+
+
+STEP_BINS = ((0, 16), (16, 32), (32, 48), (48, 1000))
+_LATTICES: dict = {}
+
+
+def true_steps(params, starts: np.ndarray, goals: np.ndarray) -> np.ndarray:
+    """Minimum number of steps from each start to its goal (BFS on the step lattice; ground truth, for
+    evaluation only). One BFS per episode, from the goal."""
+    from third_brain.probes.distance import bfs_steps, nearest_cell, step_lattice
+
+    key = (params.walls, params.r_agent, params.v_max, params.dt)
+    if key not in _LATTICES:
+        _LATTICES[key] = step_lattice(params)
+    xs, free, offsets, can = _LATTICES[key]
+    out = []
+    for p, g in zip(starts, goals):
+        out.append(bfs_steps(free, offsets, can, nearest_cell(xs, g))[nearest_cell(xs, p)])
+    return np.asarray(out)
 
 
 def make_plots(out: pathlib.Path, rows: list[dict], args: Args) -> None:
@@ -159,6 +183,35 @@ def make_plots(out: pathlib.Path, rows: list[dict], args: Args) -> None:
         fig.tight_layout()
         fig.savefig(out / fname, dpi=110)
         plt.close(fig)
+
+
+def plot_by_steps(out: pathlib.Path, rows: list[dict], args: Args) -> None:
+    """Success vs the episode's true step count (mean over models and seeds), per cost and horizon."""
+    labels = [f"{lo}–{hi}" if hi < 1000 else f"≥ {lo}" for lo, hi in STEP_BINS]
+    modes = [*args.modes, "true"]
+    fig, axes = plt.subplots(len(args.replan), len(modes), figsize=(4.2 * len(modes), 3.6 * len(args.replan)),
+                             squeeze=False, sharey=True)
+    cmap = plt.get_cmap("viridis")
+    for i, k in enumerate(args.replan):
+        for j, mode in enumerate(modes):
+            ax = axes[i, j]
+            for h, H in enumerate(args.horizons):
+                sel = [r for r in rows if r["mode"] == mode and r["H"] == H and r["k"] == k and "success_by_true_steps" in r]
+                if not sel:
+                    continue
+                vals = [np.nanmean([np.nan if r["success_by_true_steps"][f"{lo}-{hi}"] is None
+                                    else r["success_by_true_steps"][f"{lo}-{hi}"] for r in sel]) for lo, hi in STEP_BINS]
+                ax.plot(labels, vals, "o-", color=cmap(h / max(len(args.horizons) - 1, 1)), lw=2, label=f"H = {H}")
+            ax.set_title(f"{mode} cost, replan every {k}", fontsize=10)
+            ax.set_xlabel("true steps from start to goal")
+            ax.set_ylim(0, 1.03)
+            if j == 0:
+                ax.set_ylabel("success rate")
+            ax.legend(fontsize=7)
+    fig.suptitle("success vs how far the goal really is (mean over models and seeds)", fontsize=11)
+    fig.tight_layout()
+    fig.savefig(out / "success_vs_true_steps.png", dpi=110)
+    plt.close(fig)
 
 
 def write_readme(out: pathlib.Path, rows: list[dict], args: Args, runs) -> None:
@@ -199,15 +252,17 @@ def write_readme(out: pathlib.Path, rows: list[dict], args: Args, runs) -> None:
                     lines.append(f"| {mode} | {k} | {H} | " + ", ".join(f"{x:+.3f}" for x in d)
                                  + f" | {sum(x < 0 for x in d)}/{len(d)} |")
         lines.append("")
-    lines.append("Plots: `success.png`, `final_dist.png`.\n\n**Conclusion:** (to fill in)\n")
+    lines.append("Plots: `success.png`, `final_dist.png`, `success_vs_true_steps.png`.\n\n**Conclusion:** (to fill in)\n")
     (out / "README.md").write_text("\n".join(lines))
 
 
 def main(args: Args) -> None:
-    runs = find_runs(args.variants, args.models)
+    runs = find_runs(args.variants, args.models, args.seeds)
     if ("distance" in args.modes) != (args.distance_heads is not None):
         raise SystemExit("mode 'distance' and --distance-heads go together")
-    base = f"{datetime.date.today():%Y-%m-%d}-m4-planning" + (f"-stage{load_config(runs[args.models[0]][0][1]).data.stage}" if load_config(runs[args.models[0]][0][1]).data.stage != 1 else "")
+    data_cfg = load_config(runs[args.models[0]][0][1]).data
+    base = f"{datetime.date.today():%Y-%m-%d}-m4-planning" + (f"-stage{data_cfg.stage}" if data_cfg.stage != 1 else "") + \
+        (f"-{data_cfg.layout}" if data_cfg.stage == 2 and data_cfg.layout != "two_rooms" else "")
     out, n = args.out_root / base, 2
     while out.exists():
         out, n = args.out_root / f"{base}-{n}", n + 1
@@ -272,6 +327,7 @@ def main(args: Args) -> None:
                               f"final {row['final_dist']:.3f}  ({row['seconds']:.0f} s)", flush=True)
     log.close()
     make_plots(out, rows, args)
+    plot_by_steps(out, rows, args)
     write_readme(out, rows, args, runs)
     print(f"-> {out}")
 

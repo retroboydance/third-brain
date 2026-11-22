@@ -60,6 +60,10 @@ For evaluation and probes only, never for training losses.
 - **Policy:** `default_policy(params)` reflects the OU push off interior walls as well as arena edges. Measured (1000 episodes, T = 100): frames pinned against the wall 2% (vs 14% reflecting at arena edges only); but the doorway is found less often: 33% of episodes cross rooms (0.50 crossings each) vs 54% (0.82). Pinned agents slide along the wall into the doorway; reflected ones bounce away. Coverage stays near-uniform (KL 0.085). `experiments/2026-11-21-view-stage2`.
 - **Goals:** `goal_mode="other_room"` samples the goal on the opposite side of x = 0.5 from the agent, so every planning episode needs the doorway (used by `scripts/m4_planning.py` on stage 2). Goals are not part of eval sets.
 
+### Maze layout: `make_params(2, layout="serpentine")`
+
+Three vertical walls at x = 0.25, 0.5, 0.75 (thickness 0.04), openings of 0.2 alternating top, bottom, top: one long route through four corridors 0.21 wide. Measured on the step lattice: (0.1, 0.1) → (0.9, 0.1) takes 64 steps (straight line 16); for start/goal pairs on opposite sides of x = 0.5, the true route is ≈ 3× the straight line (median 3.0; > 1.5× for 90% of pairs). The data policy changes corridor in 64% of episodes (1.4 changes each); corridors are visited evenly. `experiments/2026-11-22-view-stage2-serpentine`. Select with `DataConfig.layout = "serpentine"`.
+
 ## Free dots (H5 test, stage 1 add-on)
 
 `make_params(1, n_dots=k)` adds k independently moving discs (radius 0.04, six distinct colours, none yellow), drawn under the agent. Velocity is AR(1) per component (ρ = 0.9, stationary std 0.6, so about the agent's speed); positions reflect elastically at the arena edges. They ignore the agent and the actions; their randomness comes from `step`'s key. Ground truth: `gt.dots_pos (k, 2)`, shape (0, 2) when k = 0.

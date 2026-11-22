@@ -36,6 +36,7 @@ from third_brain.env import make_params  # noqa: E402
 @dataclasses.dataclass(frozen=True)
 class Args:
     stage: int = 1
+    layout: str = "two_rooms"  # stage 2 only: two_rooms or serpentine
     n_dots: int = 0  # free moving dots (H5 test)
     dot_motion: str = "random"  # or "billiard"
     dot_cue: bool = False
@@ -124,7 +125,8 @@ def overview(obs, gt_pos, cov_pos, cov_stats, params, path):
 
 
 def main(args: Args) -> None:
-    params = make_params(args.stage, n_dots=args.n_dots, dot_motion=args.dot_motion, dot_cue=args.dot_cue)
+    extra = {"layout": args.layout} if args.stage == 2 else {}
+    params = make_params(args.stage, n_dots=args.n_dots, dot_motion=args.dot_motion, dot_cue=args.dot_cue, **extra)
     key = jax.random.key(args.seed)
     obs, actions, gt = rollout_batch(key, params, default_policy(params), None, args.n_show)
     obs, gt_pos = np.asarray(obs), np.asarray(gt.agent_pos)
@@ -140,7 +142,7 @@ def main(args: Args) -> None:
         cov_pos[name] = np.asarray(g.agent_pos)
         cov_stats[name] = coverage(cov_pos[name], params.r_agent)
 
-    base = f"{datetime.date.today():%Y-%m-%d}-view-stage{args.stage}" + (f"-dots{args.n_dots}" if args.n_dots else "") + \
+    base = f"{datetime.date.today():%Y-%m-%d}-view-stage{args.stage}" + (f"-{args.layout}" if args.stage == 2 and args.layout != "two_rooms" else "") + (f"-dots{args.n_dots}" if args.n_dots else "") + \
         (f"-{args.dot_motion}" if args.n_dots and args.dot_motion != "random" else "") + ("-cue" if args.dot_cue else "")
     out, n = args.out_root / base, 2
     while out.exists():

@@ -89,3 +89,22 @@ def test_deterministic():
     a = rollout(jax.random.key(6), P2, default_policy(P2))
     b = rollout(jax.random.key(6), P2, default_policy(P2))
     np.testing.assert_array_equal(a[0], b[0])
+
+
+def test_serpentine_maze():
+    """Layout "serpentine": three walls, openings alternating top/bottom/top; a long single route."""
+    from third_brain.probes.distance import bfs_steps, nearest_cell, step_lattice
+
+    p = make_params(2, layout="serpentine")
+    assert len(p.walls) == 3 and p.walls[0][3] == pytest.approx(0.8) and p.walls[1][1] == pytest.approx(0.2)
+    xs, free, off, can = step_lattice(p)
+    d = bfs_steps(free, off, can, nearest_cell(xs, np.array([0.1, 0.1])))
+    assert np.isfinite(d[free]).all()  # every free cell reachable
+    assert d[nearest_cell(xs, np.array([0.9, 0.1]))] >= 3 * 16  # ≥ 3× the straight-line 16 steps
+    _, _, gt = rollout_batch(jax.random.key(7), p, default_policy(p), None, 64)
+    pos = np.asarray(gt.agent_pos)
+    assert not bool(np.asarray(inside_any(jnp.asarray(pos), p)).any())
+    corridor = np.digitize(pos[..., 0], [0.25, 0.5, 0.75])
+    assert (np.diff(corridor, axis=1) != 0).any(1).mean() > 0.4  # the data policy passes the openings
+    with pytest.raises(ValueError):
+        make_params(2, layout="spiral")

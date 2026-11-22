@@ -204,8 +204,10 @@ def plot_maps(examples: dict, path: pathlib.Path):
 
 def main(args: Args) -> pathlib.Path:
     runs = find_runs(args.variants, args.models)
-    stage = load_config(runs[0][2]).data.stage
-    base = f"{datetime.date.today():%Y-%m-%d}-distance-heads" + (f"-stage{stage}" if stage != 1 else "")
+    data_cfg = load_config(runs[0][2]).data
+    stage = data_cfg.stage
+    base = f"{datetime.date.today():%Y-%m-%d}-distance-heads" + (f"-stage{stage}" if stage != 1 else "") + \
+        (f"-{data_cfg.layout}" if stage == 2 and data_cfg.layout != "two_rooms" else "")
     out, n = args.out_root / base, 2
     while out.exists():
         out, n = args.out_root / f"{base}-{n}", n + 1

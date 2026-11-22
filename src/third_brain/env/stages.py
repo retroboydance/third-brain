@@ -26,9 +26,32 @@ def two_rooms_walls(door_center: float = 0.5, door_width: float = 0.25, wall_x: 
     return ((x0, 0.0, x1, y0), (x0, y1, x1, 1.0))
 
 
-def stage2(door_center: float = 0.5, door_width: float = 0.25, **overrides) -> EnvParams:
-    """Two rooms with a doorway (environment-spec.md, Stages). Layouts: move or resize the doorway."""
-    return dataclasses.replace(EnvParams(stage=2, walls=two_rooms_walls(door_center, door_width)), **overrides)
+def serpentine_walls(n_walls: int = 3, gap: float = 0.2, thickness: float = 0.04) -> tuple[tuple[float, float, float, float], ...]:
+    """n_walls vertical walls at x = k/(n_walls + 1), openings of width gap alternating top, bottom, top, …
+    Going from the left corridor to the right one means sweeping up and down every corridor: a long
+    detour (≈ 3× the straight line for 3 walls). Corridors are 1/(n_walls + 1) − thickness wide (0.21 for 3)."""
+    walls = []
+    for k in range(1, n_walls + 1):
+        x = k / (n_walls + 1)
+        x0, x1 = x - thickness / 2, x + thickness / 2
+        walls.append((x0, 0.0, x1, 1.0 - gap) if k % 2 else (x0, gap, x1, 1.0))
+    return tuple(walls)
+
+
+LAYOUTS = ("two_rooms", "serpentine")
+
+
+def stage2(door_center: float = 0.5, door_width: float = 0.25, layout: str = "two_rooms", **overrides) -> EnvParams:
+    """Walls (environment-spec.md, Stages). layout "two_rooms": one wall with a doorway (move or resize
+    it with door_center / door_width); "serpentine": three walls with alternating openings (a maze with
+    one long route; door_width sets the opening)."""
+    if layout == "two_rooms":
+        walls = two_rooms_walls(door_center, door_width)
+    elif layout == "serpentine":
+        walls = serpentine_walls(gap=door_width if door_width != 0.25 else 0.2)
+    else:
+        raise ValueError(f"unknown layout {layout!r}; have {LAYOUTS}")
+    return dataclasses.replace(EnvParams(stage=2, walls=walls), **overrides)
 
 
 STAGES = {1: stage1, 2: stage2}

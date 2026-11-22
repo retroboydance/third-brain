@@ -109,4 +109,5 @@ uv run python scripts/viz/watch_latent_planner.py experiments/<run>  # watch ima
 - Avenue C (T = 64 windows): gap narrows, P0 still ahead; P3 left for the memory stages (H2).
 - Avenue A: theory §11 + check s11; distance head, training script and planning mode `distance` written and tested.
 - Avenue A result: learned distance cost plans at 0.91–1.00 on stage 2 at every horizon (true-dynamics oracle with straight-line cost: 0.71–0.88; 98–100% already at H = 8).
-- **Next (proposed):** harder layouts (mazes, long detours) to stress the learned cost; quasimetric for irreversible events; §11 option (b), joint training vs SIGReg.
+- Maze layout (`serpentine`) added; planning reports success vs true step count.
+- **Next:** serpentine: train world models, distance heads, plan (latent / probe / distance); then quasimetric for irreversible events; §11 option (b), joint training vs SIGReg.
