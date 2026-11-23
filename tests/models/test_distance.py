@@ -66,3 +66,19 @@ def test_lattice_steps_stage2_detour_and_greedy():
     assert greedy_descent(d, free, off, can, b, a, max_steps=200)  # true steps: descent always arrives
     straight = np.abs(np.stack(np.meshgrid(xs, xs, indexing="ij"), -1) - xs[list(a)]).max(-1)
     assert not greedy_descent(straight, free, off, can, b, a, max_steps=200)  # stuck at the wall
+
+
+def test_max_head():
+    from third_brain.models import MaxHead
+
+    a = DistanceHead(8, 4, 16, rngs=nnx.Rngs(0))
+    b = DistanceHead(8, 3, 16, asym=True, rngs=nnx.Rngs(1))
+    m = MaxHead(a, b)
+    z = jax.random.normal(jax.random.key(0), (5, 8))
+    e = m(z)
+    assert e.shape == (5, 4 + 6)
+    d = m.distance(e[0], e[1])
+    np.testing.assert_allclose(d, max(float(a.distance(a(z[0]), a(z[1]))), float(b.distance(b(z[0]), b(z[1])))), rtol=1e-6)
+    tri = [float(m.distance(e[i], e[k])) <= float(m.distance(e[i], e[j]) + m.distance(e[j], e[k])) + 1e-5
+           for i in range(5) for j in range(5) for k in range(5)]
+    assert all(tri)  # the max of two quasimetrics is a quasimetric

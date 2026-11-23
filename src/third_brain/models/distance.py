@@ -43,3 +43,23 @@ class DistanceHead(nnx.Module):
 def pair_distance(phi_a: jax.Array, phi_b: jax.Array) -> jax.Array:
     """ℓ2 distance between embeddings (..., m) -> (...). The ε keeps the gradient finite at 0."""
     return jnp.sqrt(jnp.sum((phi_a - phi_b) ** 2, axis=-1) + 1e-8)
+
+
+class MaxHead(nnx.Module):
+    """d(x, y) = max(d_a(x, y), d_b(x, y)) for two trained heads (e.g. symmetric and asymmetric).
+
+    Why the max (theory-notes §12): every distance trained to be ≤ 1 per observed step and to satisfy
+    the triangle inequality is ≤ the true directed step count d_G. The symmetric head is such a
+    distance too (undirected steps ≤ directed steps). The maximum of two quasimetrics is a
+    quasimetric, still ≤ 1 per step, so still ≤ d_G: a tighter lower bound than either."""
+
+    def __init__(self, a: DistanceHead, b: DistanceHead):
+        self.a, self.b = a, b
+        self.split_at = a.out_dim * (2 if a.asym else 1)
+
+    def __call__(self, z: jax.Array) -> jax.Array:
+        return jnp.concatenate([self.a(z), self.b(z)], axis=-1)
+
+    def distance(self, ea: jax.Array, eb: jax.Array) -> jax.Array:
+        k = self.split_at
+        return jnp.maximum(self.a.distance(ea[..., :k], eb[..., :k]), self.b.distance(ea[..., k:], eb[..., k:]))

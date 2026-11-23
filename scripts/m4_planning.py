@@ -72,6 +72,7 @@ class Args:
     goal_mode: str = "auto"  # auto: "other_room" on stage 2 (opposite sides of the wall), else "any"; key layout: "gate_test"
     out_root: pathlib.Path = pathlib.Path("experiments")
     distance_heads: pathlib.Path | None = None  # scripts/train_distance.py output: enables mode "distance"
+    distance_heads2: pathlib.Path | None = None  # a second heads folder: the cost becomes max(d_1, d_2) (§12)
     resume: pathlib.Path | None = None  # earlier m4-planning folder: reuse its finished cells (same settings required)
 
 
@@ -240,7 +241,8 @@ def write_readme(out: pathlib.Path, rows: list[dict], args: Args, runs) -> None:
     lines = [f"# M4 B3: planning with belief-state models (H3)\n",
              f"Models from `{args.variants}`: " + ", ".join(f"{LABELS.get(m, m)} × {len(runs[m])} seeds" for m in args.models)
              + f". CEM: {args.n_samples} samples, {args.n_elites} elites, {args.n_iters} iterations; "
-             f"{args.episodes} episodes (seed {args.seed}), T = {args.episode_len}, goals: {args.goal_mode} "
+             f"{args.episodes} episodes (seed {args.seed}), T = {args.episode_len}, goals: {args.goal_mode}, "
+             f"distance heads: {args.distance_heads}" + (f" max with {args.distance_heads2}" if args.distance_heads2 else "") + ". "
              "(auto = other room on stage 2), identical across models, H and k.\n",
              "**Hypothesis (H3):** the model whose imagination stays on the N(0, I) manifold (P3 + innovation) plans "
              "better at long horizons and with open-loop execution (k > 1), where drift isn't corrected away; P0's "
@@ -316,6 +318,10 @@ def main(args: Args) -> None:
             z = encode_all(model.encoder, obs).reshape(-1, cfg.model.latent_dim)
             probe = probe_to_pytree(fit_ridge(z, np.asarray(gt.agent_pos).reshape(-1, 2)))  # oracle cost only
             head = load_distance_head(args.distance_heads, d.name, cfg.model.latent_dim) if args.distance_heads else None
+            if args.distance_heads2 is not None:
+                from third_brain.models import MaxHead
+
+                head = MaxHead(head, load_distance_head(args.distance_heads2, d.name, cfg.model.latent_dim))
             loaded.append((seed, model, probe, plan_params, head))
         for H in args.horizons:
             for k in args.replan:
