@@ -18,12 +18,16 @@ import jax.numpy as jnp
 from third_brain.models.distance import pair_distance
 
 
-def distance_loss(head, z_t: jax.Array, z_next: jax.Array, z_a: jax.Array, z_b: jax.Array, mu: jax.Array):
-    """z_t, z_next (E, D): observed one-step transitions; z_a, z_b (P, D): random pairs.
-    Returns (loss, aux) with aux = penalty, mean pair distance, max edge length."""
-    d_edge = pair_distance(head(z_t), head(z_next))  # (E,)
-    d_pair = pair_distance(head(z_a), head(z_b))  # (P,)
+def distance_loss(head, z_t: jax.Array, z_next: jax.Array, z_a: jax.Array, z_b: jax.Array, mu: jax.Array,
+                  cap: float | None = None):
+    """z_t, z_next (E, D): observed one-step transitions (directed: t → t+1); z_a, z_b (P, D): random
+    pairs. cap: saturate the pair term at ≈ cap (c · tanh(d / c)), so pairs that can't be reached
+    (irreversible steps, §12) don't run away. Returns (loss, aux)."""
+    dist = getattr(head, "distance", None) or pair_distance
+    d_edge = dist(head(z_t), head(z_next))  # (E,)
+    d_pair = dist(head(z_a), head(z_b))  # (P,)
     penalty = jnp.mean(jax.nn.relu(d_edge - 1.0) ** 2)
-    loss = -jnp.mean(d_pair) + mu * penalty
+    gain = d_pair if cap is None else cap * jnp.tanh(d_pair / cap)
+    loss = -jnp.mean(gain) + mu * penalty
     return loss, {"penalty": penalty, "pair_d": jnp.mean(d_pair), "edge_max": jnp.max(d_edge),
                   "edge_q99": jnp.quantile(d_edge, 0.99)}

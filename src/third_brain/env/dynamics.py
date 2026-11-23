@@ -26,20 +26,70 @@ def overlaps_wall(p: jax.Array, walls: jax.Array, r: float) -> jax.Array:
     return jnp.any(jnp.sum((p - closest) ** 2, axis=-1) < r**2)
 
 
-def move(pos: jax.Array, action: jax.Array, params: EnvParams) -> tuple[jax.Array, jax.Array]:
-    """One step of motion. Returns (new_pos (2,), actual velocity (2,))."""
+def move(pos: jax.Array, action: jax.Array, params: EnvParams,
+         has_key: jax.Array | bool = False) -> tuple[jax.Array, jax.Array]:
+    """One step of motion. Returns (new_pos (2,), actual velocity (2,)).
+
+    With a gate / door (layout "gate_key"): the door is solid until has_key; the gate is a
+    turnstile: any x-move into or within it must be rightward (y-moves inside are free), so it
+    is one-way, left → right, and an agent can't back out of it to the left."""
     r = params.r_agent
     walls = params.walls_array
     delta = params.v_max * params.dt * jnp.clip(action, -1.0, 1.0)  # (2,)
     p = pos
+    special = bool(params.gate or params.door)  # static
     for axis in range(2):  # Python loop over 2 axes: unrolled at trace time
         q = p.at[axis].add(delta[axis])
         q = q.at[axis].set(jnp.clip(q[axis], r, 1.0 - r))
-        if walls.shape[0]:  # static: stages with walls
+        if special:
+            blocked = _blocked_fn(p, axis, delta[axis], params, has_key)
+            p = _to_contact_fn(p, q, blocked)
+        elif walls.shape[0]:  # static: stages with walls
             p = _to_contact(p, q, walls, r)
         else:
             p = q
     return p, (p - pos) / params.dt
+
+
+def _rects(rects) -> jax.Array:
+    return jnp.asarray(rects, jnp.float32).reshape(-1, 4)
+
+
+def _blocked_fn(p, axis: int, d, params: EnvParams, has_key):
+    """point -> blocked? for one axis move starting at p (gate / door layouts)."""
+    r = params.r_agent
+    walls, gate, door = params.walls_array, _rects(params.gate), _rects(params.door)
+    in_gate = overlaps_wall(p, gate, r) if params.gate else jnp.array(False)
+    # A turnstile: x-moves into or within the gate must go right; y-moves are free once inside.
+    may_enter_gate = ((axis == 0) & (d > 0)) | ((axis == 1) & in_gate)
+
+    def blocked(x):
+        b = overlaps_wall(x, walls, r)
+        if params.door:
+            b = b | (overlaps_wall(x, door, r) & ~jnp.asarray(has_key))
+        if params.gate:
+            b = b | (overlaps_wall(x, gate, r) & ~may_enter_gate)
+        return b
+
+    return blocked
+
+
+def _to_contact_fn(p, q, blocked, iters: int = 10):
+    def body(_, lohi):
+        lo, hi = lohi
+        mid = (lo + hi) / 2
+        b = blocked(p + mid * (q - p))
+        return jnp.where(b, lo, mid), jnp.where(b, mid, hi)
+
+    lo, _ = jax.lax.fori_loop(0, iters, body, (jnp.array(0.0), jnp.array(1.0)))
+    return jnp.where(blocked(q), p + lo * (q - p), q)
+
+
+def picks_up_key(pos: jax.Array, params: EnvParams) -> jax.Array:
+    """() bool: the agent touches the key."""
+    if not params.key_pos:
+        return jnp.array(False)
+    return jnp.linalg.norm(pos - jnp.asarray(params.key_pos, jnp.float32)) < params.r_agent + params.key_radius
 
 
 def _to_contact(p: jax.Array, q: jax.Array, walls: jax.Array, r: float, iters: int = 10) -> jax.Array:

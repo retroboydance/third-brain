@@ -15,7 +15,7 @@ from typing import Any
 import jax
 import jax.numpy as jnp
 
-from third_brain.env.dynamics import billiard_step, move, move_dots, overlaps_wall, place_apart
+from third_brain.env.dynamics import billiard_step, move, move_dots, overlaps_wall, picks_up_key, place_apart
 from third_brain.env.render import render
 from third_brain.env.state import EnvParams, EnvState, ground_truth
 
@@ -31,8 +31,24 @@ def sample_free_position(key: jax.Array, params: EnvParams, n_tries: int = 32) -
     """
     r = params.r_agent
     cand = jax.random.uniform(key, (n_tries, 2), minval=r, maxval=1.0 - r)  # (n_tries, 2)
-    free = ~jax.vmap(lambda p: overlaps_wall(p, params.walls_array, r))(cand)  # (n_tries,)
+    free = ~jax.vmap(lambda p: overlaps_wall(p, _solid(params), r))(cand)  # (n_tries,)
     return cand[jnp.argmax(free)]
+
+
+def _solid(params: EnvParams) -> jax.Array:
+    """Walls plus gate and door rectangles: never start or put a goal inside any of them."""
+    rects = params.walls + params.gate + params.door
+    return jnp.asarray(rects, jnp.float32).reshape(-1, 4)
+
+
+def sample_side(key: jax.Array, params: EnvParams, right: bool, n_tries: int = 64) -> jax.Array:
+    """Free position with x > 0.5 (right) or x < 0.5 (left), off every solid rectangle and the key."""
+    r = params.r_agent
+    cand = jax.random.uniform(key, (n_tries, 2), minval=r, maxval=1.0 - r)
+    ok = ~jax.vmap(lambda p: overlaps_wall(p, _solid(params), r))(cand) & ((cand[:, 0] > 0.5) == right)
+    if params.key_pos:
+        ok = ok & ~jax.vmap(lambda p: picks_up_key(p, params))(cand)
+    return cand[jnp.argmax(ok)]
 
 
 def sample_goal(key: jax.Array, params: EnvParams, agent_pos: jax.Array, n_tries: int = 64) -> jax.Array:
@@ -41,6 +57,8 @@ def sample_goal(key: jax.Array, params: EnvParams, agent_pos: jax.Array, n_tries
     means going through the doorway (stage 2)."""
     if params.goal_mode == "any":
         return sample_free_position(key, params)
+    if params.goal_mode == "gate_test":  # the agent starts on the right (reset): goal on the left
+        return sample_side(key, params, right=False)
     if params.goal_mode != "other_room":
         raise ValueError(f"unknown goal_mode {params.goal_mode!r}")
     r = params.r_agent
@@ -52,13 +70,25 @@ def sample_goal(key: jax.Array, params: EnvParams, agent_pos: jax.Array, n_tries
 
 def reset(key: jax.Array, params: EnvParams) -> tuple[EnvState, jax.Array]:
     k_agent, k_goal = jax.random.split(key)  # unchanged from before dots existed: same seeds, same episodes
-    agent_pos = sample_free_position(k_agent, params)
+    if params.goal_mode == "gate_test":  # §12 test: start in the right room without the key, goal on the left
+        agent_pos = sample_side(k_agent, params, right=True)
+    else:
+        agent_pos = sample_free_position(k_agent, params)
     state = EnvState(
         agent_pos=agent_pos,
         agent_vel=jnp.zeros(2, jnp.float32),
         goal_pos=sample_goal(k_goal, params, agent_pos),
         t=jnp.array(0, jnp.int32),
     )
+    if params.key_pos:  # static: key layouts. Separate stream (fold_in), so other layouts are unchanged
+        if params.goal_mode == "gate_test":
+            has_key = jnp.array(False)
+        else:
+            has_key = (jax.random.uniform(jax.random.fold_in(key, 2)) < params.p_start_key) | \
+                picks_up_key(state.agent_pos, params)
+        # The goal image shows the key state the shortest route ends in: right → left needs the key.
+        need = (state.agent_pos[0] > 0.5) & (state.goal_pos[0] < 0.5)
+        state = state.replace(has_key=has_key, goal_has_key=has_key | need)
     if params.n_dots:  # static
         k_pos, k_vel = jax.random.split(jax.random.fold_in(key, 1))
         r = params.dot_radius
@@ -81,8 +111,10 @@ def reset(key: jax.Array, params: EnvParams) -> tuple[EnvState, jax.Array]:
 def step(key: jax.Array, state: EnvState, action: jax.Array, params: EnvParams) -> tuple[EnvState, jax.Array, Info]:
     """`key` drives the free dots (if any) and, in later stages, the distractor and flicker.
     The agent's own dynamics are deterministic."""
-    pos, vel = move(state.agent_pos, action, params)
+    pos, vel = move(state.agent_pos, action, params, state.has_key)
     state = state.replace(agent_pos=pos, agent_vel=vel, t=state.t + 1)
+    if params.key_pos:  # static
+        state = state.replace(has_key=state.has_key | picks_up_key(pos, params))
     if params.n_dots:  # static
         if params.dot_motion == "billiard":  # static
             dp, dv = billiard_step(state.dots_pos, state.dots_vel, params)
@@ -98,4 +130,4 @@ def step(key: jax.Array, state: EnvState, action: jax.Array, params: EnvParams) 
 
 def goal_observation(state: EnvState, params: EnvParams) -> jax.Array:
     """The goal image for planning: the scene with the agent drawn at goal_pos."""
-    return render(state.replace(agent_pos=state.goal_pos), params)
+    return render(state.replace(agent_pos=state.goal_pos, has_key=state.goal_has_key), params)

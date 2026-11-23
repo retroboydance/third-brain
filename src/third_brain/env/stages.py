@@ -38,7 +38,16 @@ def serpentine_walls(n_walls: int = 3, gap: float = 0.2, thickness: float = 0.04
     return tuple(walls)
 
 
-LAYOUTS = ("two_rooms", "serpentine")
+def gate_key_layout(thickness: float = 0.04) -> dict:
+    """Two rooms; the dividing wall has a one-way gate high up (passable left → right only) and a
+    locked door low down (opens for good once the key, in the right room's top corner, is taken).
+    From the right room, the way back is: fetch the key, then the door (theory-notes §12)."""
+    x0, x1 = 0.5 - thickness / 2, 0.5 + thickness / 2
+    return {"walls": ((x0, 0.0, x1, 0.1), (x0, 0.35, x1, 0.65), (x0, 0.9, x1, 1.0)),
+            "gate": ((x0, 0.65, x1, 0.9),), "door": ((x0, 0.1, x1, 0.35),), "key_pos": (0.88, 0.88)}
+
+
+LAYOUTS = ("two_rooms", "serpentine", "gate_key")
 
 
 def stage2(door_center: float = 0.5, door_width: float = 0.25, layout: str = "two_rooms", **overrides) -> EnvParams:
@@ -49,6 +58,8 @@ def stage2(door_center: float = 0.5, door_width: float = 0.25, layout: str = "tw
         walls = two_rooms_walls(door_center, door_width)
     elif layout == "serpentine":
         walls = serpentine_walls(gap=door_width if door_width != 0.25 else 0.2)
+    elif layout == "gate_key":
+        return dataclasses.replace(EnvParams(stage=2, **gate_key_layout()), **overrides)
     else:
         raise ValueError(f"unknown layout {layout!r}; have {LAYOUTS}")
     return dataclasses.replace(EnvParams(stage=2, walls=walls), **overrides)

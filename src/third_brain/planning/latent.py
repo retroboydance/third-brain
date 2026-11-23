@@ -27,7 +27,7 @@ import numpy as np
 from flax import nnx
 
 from third_brain.env import EnvParams, goal_observation, reset, step
-from third_brain.env.dynamics import move
+from third_brain.env.dynamics import move, picks_up_key
 from third_brain.models import encode_uint8, pair_distance
 from third_brain.models.predictors.recurrent import cg_iters_for
 from third_brain.planning.cem import CEMConfig, cem_plan
@@ -134,7 +134,17 @@ class PlanningSuite:
 
             return jax.lax.scan(body, start, actions)[1]
 
-        def true_rollout(_model, p0, actions):  # (H, A) -> (H, 2)
+        keyed = bool(env_params.key_pos)
+
+        def true_rollout(_model, p0, actions):  # (H, A) -> (H, 2); key layouts: p0 = (position, has_key)
+            if keyed:
+                def body_k(c, a):
+                    p, k = c
+                    p, _ = move(p, a, env_params, k)
+                    return (p, k | picks_up_key(p, env_params)), p
+
+                return jax.lax.scan(body_k, p0, actions)[1]
+
             def body(p, a):
                 p, _ = move(p, a, env_params)
                 return p, p
@@ -152,7 +162,8 @@ class PlanningSuite:
             head_graphdef = self.head_graphdef
 
             def distance_cost(latents, actions, goal):
-                d = pair_distance(nnx.merge(head_graphdef, goal["head"])(latents), goal["phi"])  # (H,)
+                h = nnx.merge(head_graphdef, goal["head"])
+                d = h.distance(h(latents), goal["phi"])  # (H,) d(ẑ_t → goal)
                 return step_cost(d)
 
             self.distance_cost = distance_cost
@@ -184,7 +195,8 @@ class PlanningSuite:
                 return (1 - fx) * (1 - fy) * g00 + fx * (1 - fy) * g10 + (1 - fx) * fy * g01 + fx * fy * g11
 
             def lattice_cost(positions, actions, goal):
-                return step_cost(pair_distance(lookup(goal["grid"], positions), goal["phi"]))
+                return step_cost(nnx.merge(head_graphdef, goal["head"]).distance(lookup(goal["grid"], positions),
+                                                                                goal["phi"]))
 
             self._phi_grid, self._lookup, self.lattice_cost = jax.jit(phi_grid), lookup, lattice_cost
             modes = (*MODES, "distance", "true_distance")
@@ -209,13 +221,14 @@ class PlanningSuite:
             phi_goal = nnx.merge(self.head_graphdef, head_state)(z_goal)
             return self.model_rollout, self.distance_cost, state, start, {"phi": phi_goal, "head": head_state}
         if mode == "true_distance":  # `probe` carries the φ lattice here (see run)
-            goal = {"grid": probe["grid"], "phi": self._lookup(probe["grid"], env_state.goal_pos)}
+            goal = {"grid": probe["grid"], "phi": self._lookup(probe["grid"], env_state.goal_pos), "head": head_state}
             return self.true_rollout, self.lattice_cost, None, env_state.agent_pos, goal
         if mode == "latent":
             return self.model_rollout, latent_cost, state, start, {"z": z_goal}
         if mode == "probe":
             return self.model_rollout, probe_cost, state, start, {"probe": probe, "p": env_state.goal_pos}
-        return self.true_rollout, true_cost, None, env_state.agent_pos, {"p": env_state.goal_pos}
+        start = (env_state.agent_pos, env_state.has_key) if self.env_params.key_pos else env_state.agent_pos
+        return self.true_rollout, true_cost, None, start, {"p": env_state.goal_pos}
 
     def _episode(self, mode: Mode, key, state, probe, head_state):
         k_reset, k_loop = jax.random.split(key)
@@ -253,6 +266,7 @@ class PlanningSuite:
             "goal": env_state.goal_pos,
             "success": success.reshape(-1),  # (T,)
             "start_dist": jnp.linalg.norm(env_state.agent_pos - env_state.goal_pos),
+            "has_key": env_state.has_key, "goal_has_key": env_state.goal_has_key,
         }
 
     def _episodes(self, mode: Mode, key, state, probe, head_state, n: int):
@@ -266,6 +280,8 @@ class PlanningSuite:
         if mode in ("distance", "true_distance") and self.head_state is None:
             raise ValueError(f"mode {mode!r} needs PlanningSuite(..., distance_head=head)")
         if mode == "true_distance":
+            if self.env_params.key_pos:
+                raise NotImplementedError("true_distance looks φ up by position only; key layouts need the key state too")
             probe = {"grid": self._phi_grid(self.state, self.head_state)}
         return self._run[mode](key, self.state, probe if probe is not None else dummy, self.head_state, n=n)
 

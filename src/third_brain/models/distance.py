@@ -19,12 +19,25 @@ from third_brain.models.predictors.belief import mlp, run_mlp
 
 
 class DistanceHead(nnx.Module):
-    def __init__(self, latent_dim: int = 64, out_dim: int = 64, hidden: int = 256, depth: int = 2, *,
-                 rngs: nnx.Rngs):
-        self.layers = mlp((latent_dim, *([hidden] * depth), out_dim), rngs)
+    """φ: z -> embedding. asym=True (theory-notes §12) adds ψ, and the distance becomes the
+    quasimetric d(x, y) = ‖φ(x) − φ(y)‖ + max_i relu(ψ_i(x) − ψ_i(y)) (embedding = [φ, ψ])."""
 
-    def __call__(self, z: jax.Array) -> jax.Array:  # (..., D) -> (..., out_dim)
+    def __init__(self, latent_dim: int = 64, out_dim: int = 64, hidden: int = 256, depth: int = 2, *,
+                 asym: bool = False, rngs: nnx.Rngs):
+        self.asym = asym
+        self.out_dim = out_dim
+        self.layers = mlp((latent_dim, *([hidden] * depth), out_dim * (2 if asym else 1)), rngs)
+
+    def __call__(self, z: jax.Array) -> jax.Array:  # (..., D) -> (..., out_dim) or (..., 2·out_dim)
         return run_mlp(self.layers, z)
+
+    def distance(self, ea: jax.Array, eb: jax.Array) -> jax.Array:
+        """d(a → b) from embeddings (..., ·) -> (...)."""
+        if not self.asym:
+            return pair_distance(ea, eb)
+        m = self.out_dim
+        sym = pair_distance(ea[..., :m], eb[..., :m])
+        return sym + jnp.max(jax.nn.relu(ea[..., m:] - eb[..., m:]), axis=-1)
 
 
 def pair_distance(phi_a: jax.Array, phi_b: jax.Array) -> jax.Array:

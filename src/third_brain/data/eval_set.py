@@ -38,6 +38,9 @@ def _describe(params: EnvParams, policy: Any, seed: int, n: int, T: int) -> dict
     p = dataclasses.asdict(params)
     if params.goal_mode == "any":  # likewise for goal_mode (goals aren't in eval sets anyway)
         p.pop("goal_mode")
+    if not params.key_pos and not params.gate and not params.door:  # and for the gate / door / key fields
+        for k in ("gate", "door", "key_pos", "key_radius", "p_start_key", "gate_colour", "door_colour", "key_colour"):
+            p.pop(k, None)
     if not params.n_dots:  # sets cached before dots existed stay valid
         p = {k: v for k, v in p.items() if not k.startswith(("n_dots", "dot_"))}
     else:
@@ -67,7 +70,9 @@ def eval_set_path(params: EnvParams, seed: int, n: int, T: int, root: pathlib.Pa
     if params.stage == 2:
         from third_brain.env.stages import two_rooms_walls
 
-        if params.walls != two_rooms_walls():  # non-default doorway: its own cache file
+        if params.gate or params.key_pos:
+            layout = "-gatekey"
+        elif params.walls != two_rooms_walls():  # non-default doorway: its own cache file
             layout = "-walls" + hashlib.sha1(json.dumps(params.walls).encode()).hexdigest()[:8]
     return root / f"stage{params.stage}{layout}{dots}-seed{seed}-n{n}-T{T}.npz"
 
@@ -93,6 +98,7 @@ def load_or_make_eval_set(params: EnvParams, policy: Any, seed: int = 12345, n: 
         fields = {k[3:]: f[k] for k in f.files if k.startswith("gt_")}
         obs, actions = f["obs"], f["actions"]
         fields.setdefault("dots_pos", np.zeros((*fields["t"].shape, 0, 2), np.float32))  # sets from before dots
+        fields.setdefault("has_key", np.zeros(fields["t"].shape, bool))  # sets from before the key existed
         if "dots_vel" not in fields:  # sets cached before dot velocities were logged
             if params.n_dots:
                 # Backfill from a regeneration; frames stay the cached ones. Check it's the same episodes

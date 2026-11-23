@@ -91,3 +91,96 @@ def greedy_descent(cost: np.ndarray, free: np.ndarray, offsets, can: np.ndarray,
             return False
         u = best
     return u == goal
+
+
+# --- directed lattice for layouts with a one-way gate, a door and a key (theory-notes §12) ---------------
+
+def transition_lattice(params: EnvParams, m: int = 2):
+    """Directed step graph built from the environment's own `move`: states (layer, ix, iy) with
+    layer = has_key (0 only, without a key), one edge per one-step lattice offset, landing on the
+    nearest lattice cell. Returns dict(xs, states (N, 3), pos (N, 2), succ (N, O) int, −1 = no move)."""
+    import jax
+    import jax.numpy as jnp
+
+    from third_brain.env.dynamics import move, overlaps_wall, picks_up_key
+
+    step = params.v_max * params.dt
+    c = step / m
+    r = params.r_agent
+    xs = np.arange(r, 1 - r + 1e-9, c)
+    G = len(xs)
+    walls = np.asarray(params.walls, float).reshape(-1, 4)
+    door = np.asarray(params.door, float).reshape(-1, 4)
+    layers = (0, 1) if params.key_pos else (0,)
+    P = np.stack(np.meshgrid(xs, xs, indexing="ij"), -1)  # (G, G, 2)
+    states = []
+    for k in layers:
+        ok = ~_overlaps(P, walls, r)
+        if k == 0 and len(door):
+            ok &= ~_overlaps(P, door, r)
+        states += [(k, i, j) for i, j in np.argwhere(ok)]
+    states = np.array(states)  # (N, 3)
+    index = -np.ones((len(layers), G, G), int)
+    index[states[:, 0], states[:, 1], states[:, 2]] = np.arange(len(states))
+    pos = np.stack([xs[states[:, 1]], xs[states[:, 2]]], -1).astype(np.float32)
+    offsets = np.array([(dx, dy) for dx in range(-m, m + 1) for dy in range(-m, m + 1) if (dx, dy) != (0, 0)])
+    acts = (offsets * c / step).astype(np.float32)  # |a| ≤ 1 per axis
+
+    def one(p, k, a):
+        q, _ = move(p, a, params, k == 1)
+        return q, (k == 1) | picks_up_key(q, params)
+
+    f = jax.jit(jax.vmap(jax.vmap(one, in_axes=(None, None, 0)), in_axes=(0, 0, None)))
+    q, k2 = f(jnp.asarray(pos), jnp.asarray(states[:, 0]), jnp.asarray(acts))
+    q, k2 = np.asarray(q), np.asarray(k2).astype(int)  # (N, O, 2), (N, O)
+    ii = np.clip(np.rint((q[..., 0] - xs[0]) / c).astype(int), 0, G - 1)
+    jj = np.clip(np.rint((q[..., 1] - xs[0]) / c).astype(int), 0, G - 1)
+    dest = index[k2 if len(layers) > 1 else np.zeros_like(k2), ii, jj]  # (N, O)
+    dest = np.where(dest == np.arange(len(states))[:, None], -1, dest)
+    return {"xs": xs, "states": states, "pos": pos, "succ": dest, "layers": layers}
+
+
+def steps_to(lat: dict, goal: int) -> np.ndarray:
+    """Minimum steps from every state to `goal` (directed; inf if unreachable): reverse BFS."""
+    import collections
+
+    N = len(lat["states"])
+    if "_pred" not in lat:
+        pred = [[] for _ in range(N)]
+        for u, row in enumerate(lat["succ"]):
+            for v in row:
+                if v >= 0:
+                    pred[v].append(u)
+        lat["_pred"] = pred
+    dist = np.full(N, np.inf)
+    dist[goal] = 0
+    q = collections.deque([goal])
+    while q:
+        v = q.popleft()
+        for u in lat["_pred"][v]:
+            if dist[u] == np.inf:
+                dist[u] = dist[v] + 1
+                q.append(u)
+    return dist
+
+
+def nearest_state(lat: dict, p: np.ndarray, has_key: bool = False) -> int:
+    xs = lat["xs"]
+    k = int(has_key) if len(lat["layers"]) > 1 else 0
+    cand = np.where(lat["states"][:, 0] == k)[0]
+    return int(cand[np.argmin(np.abs(lat["pos"][cand] - p).sum(-1))])
+
+
+def greedy_directed(cost: np.ndarray, lat: dict, start: int, goal: int, max_steps: int) -> bool:
+    u = start
+    for _ in range(max_steps):
+        if u == goal:
+            return True
+        nxt = [v for v in lat["succ"][u] if v >= 0]
+        if not nxt:
+            return False
+        best = min(nxt, key=lambda v: cost[v])
+        if cost[best] >= cost[u]:
+            return False
+        u = best
+    return u == goal

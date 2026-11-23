@@ -69,7 +69,7 @@ class Args:
     n_elites: int = 32
     n_iters: int = 5
     seed: int = 1  # episode seed: same starts and goals for every model, H, k
-    goal_mode: str = "auto"  # auto: "other_room" on stage 2 (start and goal on opposite sides of the wall), else "any"
+    goal_mode: str = "auto"  # auto: "other_room" on stage 2 (opposite sides of the wall), else "any"; key layout: "gate_test"
     out_root: pathlib.Path = pathlib.Path("experiments")
     distance_heads: pathlib.Path | None = None  # scripts/train_distance.py output: enables mode "distance"
     resume: pathlib.Path | None = None  # earlier m4-planning folder: reuse its finished cells (same settings required)
@@ -95,7 +95,7 @@ def load_distance_head(folder: pathlib.Path, run_name: str, latent_dim: int):
     from third_brain.models import DistanceHead
 
     cfg = json.loads((folder / "config.json").read_text())
-    head = DistanceHead(latent_dim, cfg["out_dim"], cfg["hidden"], rngs=nnx.Rngs(0))
+    head = DistanceHead(latent_dim, cfg["out_dim"], cfg["hidden"], asym=cfg.get("asym", False), rngs=nnx.Rngs(0))
     graphdef, abstract = nnx.split(head)
     path = (folder / run_name / "checkpoint").resolve()
     if not path.exists():
@@ -126,23 +126,41 @@ def run_cell(suite, mode, args, probe, params):
     min_steps = np.maximum(np.ceil(np.maximum(s["start_dist"] - params.goal_radius, 0) / (params.v_max * params.dt)), 1)
     eff = np.where(s["reached"], np.minimum(min_steps / np.maximum(s["steps_to_goal"], 1), 1), 0.0)
     r = s["reached"]
-    steps = true_steps(params, o["pos"][:, 0], o["goal"])  # (n,) evaluation only
+    steps = true_steps(params, o["pos"][:, 0], o["goal"], o.get("has_key"), o.get("goal_has_key"))  # (n,) eval only
     by_steps = {f"{lo}-{hi}": float(r[(steps >= lo) & (steps < hi)].mean()) if ((steps >= lo) & (steps < hi)).any()
                 else None for lo, hi in STEP_BINS}
     return {"success": float(r.mean()), "final_dist": float(s["final_dist"].mean()),
             "efficiency": float(eff[r].mean()) if r.any() else None,
             "median_steps": float(np.median(s["steps_to_goal"][r])) if r.any() else None,
-            "success_by_true_steps": by_steps, "mean_true_steps": float(steps.mean())}
+            "success_by_true_steps": by_steps, "mean_true_steps": float(steps.mean()),
+            **direction_split(o, r)}
+
+
+def direction_split(o, reached) -> dict:
+    """Success by direction across x = 0.5: right → left is the one that needs the key in "gate_key"."""
+    x0, xg = o["pos"][:, 0, 0], o["goal"][:, 0]
+    out = {}
+    for name, sel in (("success_l2r", (x0 < 0.5) & (xg > 0.5)), ("success_r2l", (x0 > 0.5) & (xg < 0.5))):
+        out[name] = float(reached[sel].mean()) if sel.any() else None
+    return out
 
 
 STEP_BINS = ((0, 16), (16, 32), (32, 48), (48, 1000))
 _LATTICES: dict = {}
 
 
-def true_steps(params, starts: np.ndarray, goals: np.ndarray) -> np.ndarray:
+def true_steps(params, starts: np.ndarray, goals: np.ndarray, keys=None, goal_keys=None) -> np.ndarray:
     """Minimum number of steps from each start to its goal (BFS on the step lattice; ground truth, for
-    evaluation only). One BFS per episode, from the goal."""
-    from third_brain.probes.distance import bfs_steps, nearest_cell, step_lattice
+    evaluation only). One BFS per episode, from the goal. Key layouts: directed lattice with key state."""
+    from third_brain.probes.distance import bfs_steps, nearest_cell, nearest_state, step_lattice, steps_to, transition_lattice
+
+    if params.key_pos:
+        key = ("directed", params)
+        if key not in _LATTICES:
+            _LATTICES[key] = transition_lattice(params)
+        lat = _LATTICES[key]
+        return np.asarray([steps_to(lat, nearest_state(lat, g, bool(gk)))[nearest_state(lat, p, bool(k))]
+                           for p, g, k, gk in zip(starts, goals, keys, goal_keys)])
 
     key = (params.walls, params.r_agent, params.v_max, params.dt)
     if key not in _LATTICES:

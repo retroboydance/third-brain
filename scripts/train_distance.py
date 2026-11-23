@@ -68,6 +68,8 @@ class Args:
     tol: float = 1e-3  # allowed mean squared edge excess (≈ 3% excess on a typical violating edge)
     out_dim: int = 64
     hidden: int = 256
+    asym: bool = False  # quasimetric head (theory-notes §12): ‖Δφ‖ + max relu(Δψ)
+    cap: float = 0.0  # saturate the pair term at ≈ cap steps (0: off; use e.g. 150 with irreversible steps)
     seed: int = 0
     n_goals: int = 24  # evaluation goals (other room on stage 2)
     n_starts: int = 40  # greedy-descent starts per goal
@@ -87,7 +89,7 @@ def find_runs(folder: pathlib.Path, models) -> list[tuple[str, int, pathlib.Path
 
 
 def train_head(encoder, latent_dim: int, params, args: Args, log) -> tuple[DistanceHead, dict]:
-    head = DistanceHead(latent_dim, args.out_dim, args.hidden, rngs=nnx.Rngs(args.seed))
+    head = DistanceHead(latent_dim, args.out_dim, args.hidden, asym=args.asym, rngs=nnx.Rngs(args.seed))
     sched = optax.warmup_cosine_decay_schedule(0.0, args.lr, max(args.steps // 20, 1), args.steps, args.lr / 100)
     opt = nnx.Optimizer(head, optax.adam(sched), wrt=nnx.Param)
     policy = default_policy(params)
@@ -101,7 +103,8 @@ def train_head(encoder, latent_dim: int, params, args: Args, log) -> tuple[Dista
         z_t, z_next = z[:, :-1].reshape(B * T, -1), z[:, 1:].reshape(B * T, -1)
         flat = z.reshape(B * (T + 1), -1)
         idx = jax.random.randint(k_pairs, (args.n_pairs, 2), 0, flat.shape[0])
-        grad_fn = nnx.value_and_grad(lambda h: distance_loss(h, z_t, z_next, flat[idx[:, 0]], flat[idx[:, 1]], mu),
+        cap = args.cap if args.cap > 0 else None
+        grad_fn = nnx.value_and_grad(lambda h: distance_loss(h, z_t, z_next, flat[idx[:, 0]], flat[idx[:, 1]], mu, cap),
                                      has_aux=True)
         (loss, aux), grads = grad_fn(head)
         opt.update(head, grads)
@@ -136,8 +139,57 @@ def spearman(a, b):
     return float(np.corrcoef(ra, rb)[0, 1])
 
 
+def evaluate_keyed(encoder, head, params, args: Args) -> tuple[dict, dict]:
+    """Key / gate layouts: directed ground truth over (position, has_key). Two tasks: right → left
+    (needs the key and the door; the gate looks like a shortcut but is one-way) and left → right
+    (the gate is a real shortcut)."""
+    from third_brain.probes.distance import greedy_directed, steps_to, transition_lattice
+
+    lat = transition_lattice(params)
+    S, pos = lat["states"], lat["pos"]
+
+    def frame(p, k):
+        st = EnvState(agent_pos=p, agent_vel=jnp.zeros(2), goal_pos=jnp.zeros(2), t=jnp.array(0), has_key=k)
+        return render(st, params)
+
+    frames = np.asarray(jax.vmap(frame)(jnp.asarray(pos), jnp.asarray(S[:, 0] == 1)))
+    z = encode_all(encoder, frames[None])[0]  # (N, D)
+    e = np.asarray(jax.jit(head)(jnp.asarray(z)))
+    dist = jax.jit(jax.vmap(head.distance, in_axes=(0, None)))
+    rng = np.random.default_rng(args.seed)
+    step = params.v_max * params.dt
+    G = len(lat["xs"])
+    tasks = {"r2l": (np.where((S[:, 0] == 0) & (pos[:, 0] > 0.55))[0], np.where((S[:, 0] == 1) & (pos[:, 0] < 0.45))[0]),
+             "l2r": (np.where((S[:, 0] == 0) & (pos[:, 0] < 0.45))[0], np.where((S[:, 0] == 0) & (pos[:, 0] > 0.55))[0])}
+    scores = {k: {f"{m}_{t}": [] for t in tasks for m in ("rho", "success")} for k in ("learned", "latent", "straight")}
+    example = None
+    for t, (starts_all, goals_all) in tasks.items():
+        for gi, g in enumerate(rng.choice(goals_all, args.n_goals // 2, replace=False)):
+            true = steps_to(lat, g)
+            costs = {"learned": np.asarray(dist(jnp.asarray(e), jnp.asarray(e[g]))),
+                     "latent": ((z - z[g]) ** 2).sum(-1), "straight": np.abs(pos - pos[g]).max(-1) / step}
+            starts = rng.choice(starts_all, args.n_starts, replace=False)
+            ok = np.isfinite(true[starts_all])
+            for name, c in costs.items():
+                scores[name][f"rho_{t}"].append(spearman(c[starts_all][ok], true[starts_all][ok]))
+                scores[name][f"success_{t}"].append(float(np.mean([greedy_directed(c, lat, s, g, 6 * G) for s in starts])))
+            if t == "r2l" and gi == 0:
+                layer0 = np.where(S[:, 0] == 0)[0]
+                example = {"cells": S[layer0, 1:], "G": G, "goal": S[g, 1:], "true": true[layer0],
+                           **{k: v[layer0] for k, v in costs.items()}}
+    summary = {}
+    for name, sc in scores.items():
+        summary[name] = {k: float(np.mean(v)) for k, v in sc.items()}
+        summary[name]["rho"] = (summary[name]["rho_r2l"] + summary[name]["rho_l2r"]) / 2
+        summary[name]["success"] = (summary[name]["success_r2l"] + summary[name]["success_l2r"]) / 2
+        summary[name]["rel"] = None
+    return summary, example
+
+
 def evaluate_costs(encoder, head, params, args: Args) -> tuple[dict, dict]:
     """Learned vs latent vs straight-line costs against true step counts on the lattice."""
+    if params.key_pos:
+        return evaluate_keyed(encoder, head, params, args)
     xs, free, offsets, can = step_lattice(params)
     cells, pos, frames = lattice_frames(params, xs, free)
     z = encode_all(encoder, frames[None])[0]  # (N, D)
@@ -202,13 +254,24 @@ def plot_maps(examples: dict, path: pathlib.Path):
     plt.close(fig)
 
 
+def keyed_table(rows) -> str:
+    """Key / gate layouts: greedy success per direction (right → left needs the key and the door)."""
+    if not rows or "success_r2l" not in rows[0]["learned"]:
+        return ""
+    lines = [f"| {r['model']} | {r['seed']} | " + " | ".join(f"{r[c]['success_r2l']:.2f} / {r[c]['success_l2r']:.2f}"
+                                                         for c in ("straight", "latent", "learned")) + " |" for r in rows]
+    return ("Greedy descent by direction, right → left (needs key and door; the one-way gate is a false shortcut) / "
+            "left → right (the gate is a real shortcut):\n\n| model | seed | straight | latent | learned |\n"
+            "|---|---|---|---|---|\n" + "\n".join(lines) + "\n\n")
+
+
 def main(args: Args) -> pathlib.Path:
     runs = find_runs(args.variants, args.models)
     data_cfg = load_config(runs[0][2]).data
     stage = data_cfg.stage
     base = f"{datetime.date.today():%Y-%m-%d}-distance-heads" + (f"-stage{stage}" if stage != 1 else "") + \
         (f"-{data_cfg.layout}" if stage == 2 and data_cfg.layout != "two_rooms" else "") + \
-        (f"-reflect{data_cfg.reflect_prob:g}" if data_cfg.reflect_prob != 1.0 else "")
+        (f"-reflect{data_cfg.reflect_prob:g}" if data_cfg.reflect_prob != 1.0 else "") + ("-asym" if args.asym else "")
     out, n = args.out_root / base, 2
     while out.exists():
         out, n = args.out_root / f"{base}-{n}", n + 1
@@ -259,13 +322,14 @@ def main(args: Args) -> pathlib.Path:
         f"# Avenue A: learned step-counting distance (theory-notes §11)\n\n"
         f"Frozen encoders from `{args.variants}`; head: MLP {args.hidden}×2 → {args.out_dim}, ℓ2. "
         f"{args.steps} steps, {args.batch_episodes} × {args.seq_len} transitions and {args.n_pairs} random pairs per "
-        f"step, dual ascent μ₀ = {args.mu_init}, η = {args.mu_step}, tolerance {args.tol}.\n\n"
+        f"step, dual ascent μ₀ = {args.mu_init}, η = {args.mu_step}, tolerance {args.tol}; "
+        f"{'asymmetric (quasimetric, §12)' if args.asym else 'symmetric'}, cap {args.cap or 'off'}.\n\n"
         "**Hypothesis:** the learned d tracks the true step count, detours included (ρ near 1, greedy descent from the "
         "other room near 100%), where the straight-line and latent costs don't.\n\n"
         f"Evaluation: {args.n_goals} goals" + (" in the right room, starts in the left" if stage == 2 else "") +
         f", {args.n_starts} starts each; truth = BFS steps on a lattice of agent positions.\n\n"
         "| model | seed | straight line ρ / greedy | latent ρ / greedy | learned ρ / greedy | learned rel. error |\n"
-        "|---|---|---|---|---|---|\n" + table + "\n\n`cost_maps.png`.\n\n**Conclusion:** (to fill in)\n")
+        "|---|---|---|---|---|---|\n" + table + "\n\n" + keyed_table(rows) + "`cost_maps.png`.\n\n**Conclusion:** (to fill in)\n")
     print(f"-> {out}")
     return out
 

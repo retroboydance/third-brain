@@ -31,6 +31,12 @@ class EnvParams:
     episode_len: int = 100  # T
     walls: tuple[Rect, ...] = ()  # stage 1: none
     goal_radius: float = 0.08  # success if ‖agent − goal‖ < goal_radius (evaluation only)
+    # one-way gate, locked door and key (stage 2 layout "gate_key"; theory-notes §12)
+    gate: tuple[Rect, ...] = ()  # passable only moving right (+x); solid otherwise
+    door: tuple[Rect, ...] = ()  # solid until the agent has the key
+    key_pos: tuple[float, ...] = ()  # (x, y) of the key; touching it picks it up for good
+    key_radius: float = 0.04
+    p_start_key: float = 0.5  # chance an episode starts with the key already taken (data coverage)
     goal_mode: str = "any"  # "any": uniform free position; "other_room": opposite side of x = 0.5 from the agent (stage 2)
     # free dots (H5 test): independent moving discs, unaffected by actions; 0 = none
     n_dots: int = 0
@@ -47,6 +53,9 @@ class EnvParams:
     background: tuple[float, float, float] = (0.10, 0.10, 0.12)
     wall_colour: tuple[float, float, float] = (0.55, 0.55, 0.58)
     agent_colour: tuple[float, float, float] = (0.98, 0.76, 0.20)
+    gate_colour: tuple[float, float, float] = (0.30, 0.75, 0.40)
+    door_colour: tuple[float, float, float] = (0.70, 0.42, 0.20)
+    key_colour: tuple[float, float, float] = (0.35, 0.85, 1.00)
     dot_colours: tuple[tuple[float, float, float], ...] = (
         (0.20, 0.80, 0.90), (0.90, 0.30, 0.80), (0.30, 0.85, 0.30),
         (0.90, 0.25, 0.20), (0.35, 0.45, 0.95), (0.90, 0.90, 0.90),
@@ -65,6 +74,8 @@ class EnvState:
     t: jax.Array  # () int32
     dots_pos: jax.Array = dataclasses.field(default_factory=lambda: jnp.zeros((0, 2)))  # (n_dots, 2)
     dots_vel: jax.Array = dataclasses.field(default_factory=lambda: jnp.zeros((0, 2)))  # (n_dots, 2)
+    has_key: jax.Array = dataclasses.field(default_factory=lambda: jnp.array(False))  # () key taken, door open
+    goal_has_key: jax.Array = dataclasses.field(default_factory=lambda: jnp.array(False))  # () key state of the goal image
 
 
 @struct.dataclass
@@ -83,6 +94,7 @@ class GroundTruth:
     t: jax.Array  # ()
     dots_pos: jax.Array  # (n_dots, 2) free dots (H5 test); (0, 2) if none
     dots_vel: jax.Array  # (n_dots, 2)
+    has_key: jax.Array  # () stage 2 "gate_key": key taken (False otherwise)
 
 
 def ground_truth(state: EnvState) -> GroundTruth:
@@ -101,4 +113,5 @@ def ground_truth(state: EnvState) -> GroundTruth:
         t=state.t,
         dots_pos=state.dots_pos,
         dots_vel=state.dots_vel,
+        has_key=state.has_key,
     )

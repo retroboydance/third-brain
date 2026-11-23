@@ -62,6 +62,14 @@ def render_float(state: EnvState, params: EnvParams) -> jax.Array:
     img = jnp.broadcast_to(jnp.asarray(params.background, jnp.float32), (s, s, 3))
     for rect in params.walls:  # static tuple: unrolled
         img = over(img, params.wall_colour, coverage(rect_sd(xy, jnp.asarray(rect)), params))
+    for rect in params.gate:  # one-way gate (always drawn)
+        img = over(img, params.gate_colour, coverage(rect_sd(xy, jnp.asarray(rect)), params))
+    for rect in params.door:  # locked door: drawn while closed
+        img = over(img, params.door_colour, coverage(rect_sd(xy, jnp.asarray(rect)), params) * (~state.has_key))
+    if params.key_pos:  # key: a square, drawn until taken
+        k = jnp.asarray(params.key_pos, jnp.float32)
+        sq = jnp.stack([k - params.key_radius, k + params.key_radius]).reshape(4)
+        img = over(img, params.key_colour, coverage(rect_sd(xy, sq), params) * (~state.has_key))
     for i in range(params.n_dots):  # static count: unrolled; drawn under the agent
         colour = params.dot_colours[i % len(params.dot_colours)]
         if params.dot_cue:  # dim tail behind the dot: one frame then shows its direction of motion
