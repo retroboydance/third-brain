@@ -6,6 +6,7 @@ Newest first within each section. Each entry has the decision and the reason.
 
 | Decision | Reason |
 |---|---|
+| `sigreg_on = "centred_and_means"`: SIGReg on centred latents + `means_weight` × SIGReg on episode means | Layout probe: centred SIGReg kept the agent but 5/6 encoders dropped the layout (wall bits at or below the majority baseline); the one that kept it had the best distance head (held-out ρ 0.72 vs 0.46–0.64) |
 | `loss.sigreg_on = "episode_centred"` option: SIGReg on z minus its episode mean | Procedural mazes: the encoder learned the layout and dropped the agent (kNN R² −0.9) because layout variety alone satisfies SIGReg; centring makes the required spread come from within-episode change. A 150-step CPU test collapsed with λ = 0.01, so λ needs a sweep |
 | Procedural mazes: 5 × 5 spanning-tree mazes + 1 extra opening, bank of 512 training layouts, held-out banks by seed; walls are per-episode state (inactive segments parked off the arena); distance heads train on within-episode pairs only | 4 × 4 left only 7 walls (median detour 1.17×); 5 × 5 gives 1.44× with corridors still 1.6 agent diameters; 6 × 6 halves exploration. Pairs across episodes are different mazes: not connected, so not pairs to push apart |
 | Planning cost max(d_sym, d_asym) (`MaxHead`, `m4_planning --distance-heads2`) | §11–§12: both heads are feasible distances, so both are ≤ d_G; their max is still feasible and a tighter lower bound. On the lattice (P0 s0) it kept the asymmetric head's right → left (0.98) and most of the symmetric head's left → right (0.95) |

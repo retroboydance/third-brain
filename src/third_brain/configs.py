@@ -34,6 +34,10 @@ class LossConfig:
     # procedural mazes the layout alone can make the batch Gaussian, so the encoder drops the agent; centring
     # removes that shortcut: the spread must come from what changes within an episode.
     sigreg_on: str = "frames"
+    # "centred_and_means": SIGReg on the centred latents plus means_weight × SIGReg on the episode means (B, D),
+    # so the encoder must spread both what changes within an episode (agent) and what differs between episodes
+    # (layout). The centred encoder alone dropped the layout (experiments/2026-11-23-layout-probe-2).
+    means_weight: float = 1.0
 
 
 @dataclasses.dataclass(frozen=True)

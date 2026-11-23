@@ -121,4 +121,5 @@ uv run python scripts/viz/watch_latent_planner.py experiments/<run>  # watch ima
 - Procedural mazes built (bank of random 5 × 5 mazes per episode, held-out banks), planning/eval on held-out layouts.
 - Procedural mazes, first run: encoders learned the layout and dropped the agent (kNN R² ≈ −0.9). Option `loss.sigreg_on = episode_centred` added.
 - SIGReg sweep: episode-centred SIGReg at λ = 0.01 keeps the agent (linear R² 0.998, 1-step 0.115 × copy); on frames it needs λ = 0.05 and folds.
-- **Next:** P0 / P3 + innovation with episode-centred SIGReg, distance heads, held-out planning.
+- Procedural, centred SIGReg: world models keep the agent, but 5/6 encoders drop the layout (layout probe) and distance heads fail (held-out ρ 0.46–0.72). Option `sigreg_on = centred_and_means` added.
+- **Next:** sweep centred_and_means (memoryless, 1 seed): agent and layout both decodable; then the pipeline again.
