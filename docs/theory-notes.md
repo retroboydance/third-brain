@@ -247,3 +247,63 @@ The asymmetric distance stays below (1 + ε) d_G on every reachable pair (ε = 0
 - **For key-and-door goal reaching, a symmetric distance is enough.** The only way from "no key" to "key" states is through the key, in both the directed and the undirected graph, so every route the planner asks about (towards a goal *with* the key) has the same length either way. The symmetric distance is wrong only for questions planning doesn't ask (getting the key back), where it misses that they're impossible.
 - **Asymmetry matters when an irreversible step is a shortcut.** With a one-way gate, the symmetric distance believes the gate also works backwards, and greedy descent from the far side walks into it and stalls (0%). The asymmetric form goes the long way round (100%).
 - So the environment that tests §12 needs a **one-way passage** (or a door that closes behind you), not only a key. Key and door still matter for memory (stage 5) and irreversibility of state.
+
+## §13 Masked patches: making the latent carry the maze [design; SIGReg facts established by check; main effect conjecture]
+
+*Why.* In procedural mazes the whole-frame encoder keeps the agent and drops the walls (layout probe: wall bits at the majority baseline). Nothing in training needs the walls: next-step prediction needs them only at the moment of a collision, and SIGReg is satisfied by whatever varies, which turned out to be the agent's position. The world model then imagines routes through walls it cannot see, and the distance head has to guess the layout.
+
+*Intuition.* Hide part of the frame and ask the model to predict *the representation of the hidden part* from the rest. To fill in a hidden corridor you have to know how walls continue and how mazes are built. This is I-JEPA / V-JEPA's task, done here with SIGReg as in LeJEPA, so there is no EMA teacher.
+
+**1. The targets must be local.** Let f map a frame x to one vector, and let g predict f(x) from a masked frame. If f has dropped the walls, f(x) contains no walls, and predicting it needs no walls either: the task puts no pressure on f to keep them. So the encoder outputs a grid, z_p = f_p(x) ∈ ℝ^D for each patch p (P = 64 patches of 8 × 8 pixels, D = 32), and the predictor predicts the hidden patches' latents:
+
+  L_pred = (1/|H|) Σ_{p ∈ H} ‖g_p(f(x ⊙ v), v) − f_p(x)‖² / D,
+
+where v marks the visible patches, H the hidden ones, and f(x ⊙ v) is the encoder run on visible patches only: hidden pixels are zeroed, and no token may attend to them, so nothing about a hidden patch reaches the context (tested). The predictor receives the hidden *positions* as a learned mask token plus position embedding. Those are the "mask indices as latent variables".
+
+**2. What stops collapse, and what it asks for.** Prediction alone is minimised by constant latents, so SIGReg applies to the target grid. There are two ways to do it:
+
+- *pooled:* SIGReg over all N·P patch latents;
+- *per position:* SIGReg across the N frames at each position p, averaged over p.
+
+The worry was that a **content-free** grid, z_{n,p} = e_p (one learned vector per position, the same in every frame), could satisfy pooled SIGReg through the position vectors alone. The check (`scripts/checks/s13_patch_sigreg.py`; N = 128 frames, P = 64, D = 32) says it can't:
+
+| content-free grid | SIGReg | ÷ collapse |
+|---|---|---|
+| per position (any e_p): a collapsed batch at each position, N ∫ (1 − φ)² w | 51.5 (exact) | 1 |
+| pooled, the 64 vectors e_p *optimised* to look Gaussian | 40.6 | 0.79 |
+| a truly Gaussian batch, for scale | 1.05 | 0.02 |
+
+Why: pooled, the batch is 64 distinct points, each repeated N times. Its characteristic function is that of a 64-point distribution, which differs from φ by a fixed amount, and the Epps–Pulley statistic multiplies that gap by the batch size N·P. So the penalty grows with N, just as collapse does. **Position cannot stand in for content under either mode.**
+
+The real loophole is a *continuous* factor copied into every patch. Self-attention lets every patch latent carry, for example, the agent's (x, y). The check also measures SIGReg for k independent Gaussian factors embedded linearly in D = 32, at the best scale:
+
+| k factors | 1 | 2 | 4 | 8 | 16 | 32 |
+|---|---|---|---|---|---|---|
+| SIGReg | 20.8 | 13.3 | 7.0 | 4.1 | 1.9 | 0.8 |
+
+So SIGReg asks for **about D independent factors of variation**. Two factors (the agent's position) remove three quarters of the collapse penalty but stay 13× above Gaussian. One binary bit per patch removes 42%. A 5 × 5 maze has 40 wall bits per layout, a much richer source than the agent's two numbers, and projections of many bits look Gaussian by the central limit theorem. The design bets that the encoder uses them. The probe tests that bet; nothing here proves it.
+
+*A second risk, in the other direction.* The agent's position inside a hidden patch can't be predicted from the visible patches. Prediction loss therefore pushes the encoder to drop the agent from patch latents, which is the opposite failure to the whole-frame encoder. Two things work against this: the agent is usually visible, and global attention lets visible patches carry it. The agent probe watches for it, and step 2 (dynamics) adds pressure to keep it.
+
+**3. Temperature: a predictor that knows where it is unsure.** An MSE predictor outputs the conditional *mean*. Faced with "wall or no wall?", it predicts the average of the two, which is neither. That is temperature 0. The masked predictor also outputs s = log σ², trained on the *stopped* squared error r = sg((μ − z)²):
+
+  L_σ = mean_p ½ (s + r e^{−s}).
+
+*Minimiser, step by step:* ∂L_σ/∂s = ½ (1 − r e^{−s}) = 0 ⇒ e^s = r ⇒ σ² = r. So σ² learns the expected squared error at that patch (tested). Because r is stopped, σ cannot move μ or the encoder. A likelihood loss on targets the encoder controls would otherwise reward making targets easy to predict, which is a route to collapse.
+
+*Temperature, step by step:* an LLM samples from p^{1/T}, renormalised. For a Gaussian, p(z)^{1/T} ∝ exp(−(z − μ)² / (2σ²))^{1/T} = exp(−(z − μ)² / (2Tσ²)), which is N(μ, Tσ²). So
+
+  ẑ = μ + √T σ ε, ε ~ N(0, I):
+
+- T = 0 is the mean;
+- T = 1 samples the model's own uncertainty;
+- T > 1 exaggerates it.
+
+This is an analogy at the level of the formula only. σ is a diagonal Gaussian, so it can express *how* unsure the model is but not *which* alternatives it is choosing between. A two-way choice like wall or no wall still needs a latent variable or a mixture.
+
+**4. The masking dial.** `--mask-ratio lo hi` hides exactly round(r · P) patches, with r ~ U[lo, hi] per frame (default 0.25–0.6). `--mask-scale` sets how blob-like the hidden region is: white noise on the 8 × 8 grid is smoothed by a Gaussian of that width (in patches) and the top-r patches are hidden. Scale 0 gives independent patches, like MAE; 1–2 gives blocks, like I-JEPA. Low ratios teach local continuity; high ratios teach maze structure.
+
+**What step 1 tests** (`scripts/masked_patches.py`, held-out mazes; ground truth for probes only):
+1. *Inpainting:* walls read (with a probe fitted on true latents) from the *predicted* latents of hidden patches must beat copying the nearest visible patch's label. That baseline captures local continuity and nothing more.
+2. *Kept content:* walls and agent stay decodable from patch latents. Random-init latents already decode both, because raw pixels do, so the question is whether training keeps them.
+3. *σ:* calibrated (mean σ² ≈ mean squared error), larger on wall patches, and rank-correlated with the error.

@@ -125,4 +125,5 @@ uv run python scripts/viz/watch_latent_planner.py experiments/<run>  # watch ima
 - centred_and_means doesn't keep the layout (SIGReg asks for spread, and the agent's average position supplies it). Held-out planning so far: all learned planners 0.28–0.45 < true dynamics + straight line 0.58–0.74.
 - Layout-conditioned distance head built (`train_distance --layout`; planner reads the layout from the real frame).
 - Layout heads: held-out ρ 0.74, greedy 0.44 (plain 0.46–0.72 / 0.17–0.39), identical across encoders; planning unchanged (0.33–0.42 vs oracle 0.58–0.74).
-- **Next (proposed):** longer head training / longer pairs; layout-conditioned world model with more collisions; or fewer layouts first.
+- Masked-patch JEPA (theory-notes §13) built: patch-grid ViT encoder, masked predictor with σ (temperature), per-position SIGReg, mask-ratio dial; `scripts/masked_patches.py`. §13 check: position alone can't satisfy SIGReg in either mode; SIGReg asks for ~D factors.
+- **Next:** run masked-patch step 1 (per-position vs pooled), then a world model on the patch grid.

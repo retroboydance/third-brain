@@ -62,6 +62,12 @@ Newest first within each section. Each entry has the decision and the reason.
 | Custom environment ("key and door"), staged | Need known ground truth, controllable nuisance and memory demands |
 | SIGReg as the only anti-collapse mechanism (no EMA teacher) by default | Matches LeJEPA; keeps the latent distribution the object of study |
 | Ground truth used for evaluation only | It's self-supervised learning; using GT in losses would invalidate results |
+| Masked-patch JEPA (`models/patch.py`, `scripts/masked_patches.py`): a ViT encoder giving one latent per 8×8-pixel patch (D = 32); hidden patches are zeroed and masked out of attention; the predictor gets the hidden positions as a learned mask token + position embedding; targets = the same encoder on the full frame, no stop-gradient | Whole-frame latents drop the maze walls (2026-11-23 layout probe). Predicting *local* targets of hidden regions is the I-JEPA / V-JEPA way to make latents carry spatial structure (theory-notes §13) |
+| SIGReg on the patch grid per position by default (`--sigreg-on pooled` as the comparison) | Per position, a content-free grid (a vector per position, the same in every frame) is a collapsed batch: the spread has to come from what is in and around the patch (§13 check) |
+| The masked predictor outputs σ as well as μ, trained on the stop-gradient squared error; sampling ẑ = μ + √T σ ε gives an imagination temperature T | For a Gaussian, p^{1/T} renormalised is N(μ, Tσ²), the LLM sense of temperature. The stop-gradient keeps σ from rewarding easy-to-predict targets, so it adds no route to collapse |
+| Masking dial: an exact fraction of patches hidden, drawn per frame from `--mask-ratio lo hi` (default 0.25–0.6); `--mask-scale` sets blob size (0 = independent patches) | Owner's request; exact counts keep different ratios comparable at evaluation |
+| λ = 0.05 for masked-patch runs | LeJEPA's default; the whole-frame runs' λ = 0.01 was tuned for a different loss |
+| Masked-patch work is named `masked_patches`, not M5 | M5 is the distractor milestone in the research plan |
 
 ## Open
 

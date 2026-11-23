@@ -1,0 +1,117 @@
+"""Patch-grid encoder and masked-patch predictor (theory-notes §13, architecture.md "Masked patches").
+
+The whole-frame encoder (encoder.py) gives one vector per frame; in procedural mazes it keeps
+the agent and drops the walls (2026-11-23 layout probe). Here every 8×8-pixel patch gets its
+own latent, and the training task is I-JEPA / V-JEPA style: hide some patches, predict the
+latents of the hidden ones from the visible ones and the hidden positions.
+
+  PatchEncoder:     frame (64, 64, 3) -> grid of latents (P, D), P = 64 patches. A small ViT:
+                    linear patch embedding + learned position embedding, pre-LN transformer
+                    blocks, LayerNorm, linear to D. With `visible` given, hidden patches are
+                    zeroed and no token may attend to them, so the context latents of visible
+                    patches carry nothing from hidden pixels.
+  MaskedPredictor:  (context latents, visible) -> per-patch Gaussian N(μ, σ²) over the target
+                    latents. Hidden positions enter as a learned mask token + their position
+                    embedding (the "mask indices as latent variables"). σ is a calibrated
+                    readout of the predictor's own error (losses/masked.py), sampled with a
+                    temperature: ẑ = μ + √T σ ε.
+
+Written against Flax 0.12.12 NNX (checked: nnx.MultiHeadAttention(num_heads, in_features, ...,
+decode=, rngs=); call(x, mask=) with mask broadcastable to (batch, heads, q, k), True = attend).
+"""
+
+from __future__ import annotations
+
+import jax
+import jax.numpy as jnp
+from flax import nnx
+
+
+def patchify(x: jax.Array, patch: int) -> jax.Array:
+    """(N, S, S, C) -> (N, (S/p)², p·p·C), patches in row-major order (row 0 = top)."""
+    n, s, _, c = x.shape
+    g = s // patch
+    x = x.reshape(n, g, patch, g, patch, c).transpose(0, 1, 3, 2, 4, 5)  # (N, g, g, p, p, C)
+    return x.reshape(n, g * g, patch * patch * c)
+
+
+class Block(nnx.Module):
+    """Pre-LN transformer block: x + MHA(LN(x)), then x + MLP(LN(x))."""
+
+    def __init__(self, width: int, heads: int, mlp_ratio: int = 4, *, rngs: nnx.Rngs):
+        self.ln1 = nnx.LayerNorm(width, rngs=rngs)
+        self.attn = nnx.MultiHeadAttention(heads, width, decode=False, rngs=rngs)
+        self.ln2 = nnx.LayerNorm(width, rngs=rngs)
+        self.fc1 = nnx.Linear(width, mlp_ratio * width, rngs=rngs)
+        self.fc2 = nnx.Linear(mlp_ratio * width, width, rngs=rngs)
+
+    def __call__(self, x: jax.Array, mask: jax.Array | None = None) -> jax.Array:
+        x = x + self.attn(self.ln1(x), mask=mask)  # (N, P, W)
+        return x + self.fc2(nnx.gelu(self.fc1(self.ln2(x))))
+
+
+class PatchEncoder(nnx.Module):
+    def __init__(self, latent_dim: int = 32, patch: int = 8, width: int = 128, depth: int = 4, heads: int = 4,
+                 image_size: int = 64, *, rngs: nnx.Rngs):
+        self.patch, self.latent_dim = patch, latent_dim
+        self.n_patches = (image_size // patch) ** 2
+        self.embed = nnx.Linear(patch * patch * 3, width, rngs=rngs)
+        self.pos = nnx.Param(0.02 * jax.random.normal(rngs.params(), (self.n_patches, width)))  # (P, W)
+        self.blocks = nnx.List([Block(width, heads, rngs=rngs) for _ in range(depth)])
+        self.ln = nnx.LayerNorm(width, rngs=rngs)
+        self.head = nnx.Linear(width, latent_dim, rngs=rngs)
+
+    def __call__(self, x: jax.Array, visible: jax.Array | None = None) -> jax.Array:
+        """x: (..., 64, 64, 3) float32 in [0, 1]; visible: (..., P) bool or None (all visible).
+        Returns (..., P, D). Outputs at hidden positions are meaningless; don't use them."""
+        lead = x.shape[:-3]
+        h = patchify(x.reshape(-1, *x.shape[-3:]), self.patch)  # (N, P, p·p·3)
+        mask = None
+        if visible is not None:  # static branch
+            vis = visible.reshape(-1, self.n_patches)  # (N, P)
+            h = h * vis[..., None]  # hidden pixels never enter
+            mask = vis[:, None, None, :]  # (N, 1, 1, P): every query attends to visible keys only
+        h = self.embed(h) + self.pos[...]  # (N, P, W)
+        for blk in self.blocks:
+            h = blk(h, mask)
+        z = self.head(self.ln(h))  # (N, P, D)
+        return z.reshape(*lead, self.n_patches, self.latent_dim)
+
+
+class MaskedPredictor(nnx.Module):
+    def __init__(self, latent_dim: int = 32, n_patches: int = 64, width: int = 128, depth: int = 3, heads: int = 4,
+                 *, rngs: nnx.Rngs):
+        self.n_patches, self.latent_dim = n_patches, latent_dim
+        self.inp = nnx.Linear(latent_dim, width, rngs=rngs)
+        self.mask_token = nnx.Param(0.02 * jax.random.normal(rngs.params(), (width,)))  # (W,)
+        self.pos = nnx.Param(0.02 * jax.random.normal(rngs.params(), (n_patches, width)))  # (P, W)
+        self.blocks = nnx.List([Block(width, heads, rngs=rngs) for _ in range(depth)])
+        self.ln = nnx.LayerNorm(width, rngs=rngs)
+        self.mu = nnx.Linear(width, latent_dim, rngs=rngs)
+        # log σ² starts at 0 (σ = 1, the scale SIGReg gives the targets)
+        self.logvar = nnx.Linear(width, latent_dim, kernel_init=nnx.initializers.zeros, rngs=rngs)
+
+    def __call__(self, z_ctx: jax.Array, visible: jax.Array) -> tuple[jax.Array, jax.Array]:
+        """z_ctx (N, P, D) context latents (hidden positions ignored), visible (N, P) bool.
+        Returns μ, log σ² (N, P, D) at every position; the loss reads the hidden ones."""
+        h = jnp.where(visible[..., None], self.inp(z_ctx), self.mask_token[...])  # (N, P, W)
+        h = h + self.pos[...]
+        for blk in self.blocks:
+            h = blk(h)  # full attention: hidden tokens read the visible ones and each other
+        h = self.ln(h)
+        return self.mu(h), jnp.clip(self.logvar(h), -8.0, 4.0)
+
+    def sample(self, key: jax.Array, z_ctx: jax.Array, visible: jax.Array, temperature: float = 1.0) -> jax.Array:
+        """ẑ = μ + √T σ ε at hidden positions (T = 0: the mean). (N, P, D)."""
+        mu, logvar = self(z_ctx, visible)
+        eps = jax.random.normal(key, mu.shape)
+        return mu + jnp.sqrt(temperature) * jnp.exp(0.5 * logvar) * eps
+
+
+class MaskedJEPA(nnx.Module):
+    """Encoder + predictor, one module so one checkpoint holds both."""
+
+    def __init__(self, latent_dim: int = 32, patch: int = 8, width: int = 128, depth: int = 4, pred_depth: int = 3,
+                 heads: int = 4, image_size: int = 64, *, rngs: nnx.Rngs):
+        self.encoder = PatchEncoder(latent_dim, patch, width, depth, heads, image_size, rngs=rngs)
+        self.predictor = MaskedPredictor(latent_dim, self.encoder.n_patches, width, pred_depth, heads, rngs=rngs)

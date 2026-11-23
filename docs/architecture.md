@@ -88,3 +88,11 @@ Ridge-regression or logistic probes from `z_t` and `b_t` to each ground-truth va
 ## Metrics vs horizon
 
 For k up to 100 steps of open-loop rollout: prediction error, SIGReg statistic on predicted latents, **axis-aligned Epps–Pulley** on predicted latents (per coordinate and top PCA directions; catches drift SIGReg can't see, theory §0), per-direction variance of b (P3's correlated-input drift, theory §5), histogram of ‖ẑ‖/√D (should concentrate near 1, theory §1), and planning success.
+
+## Masked patches (theory-notes §13; `models/patch.py`, `losses/masked.py`, `data/masks.py`)
+
+- **PatchEncoder:** 64 × 64 frame → 8 × 8 grid of 8 × 8-pixel patches → linear embedding (width 128) + learned position embedding → 4 pre-LN transformer blocks (4 heads) → LayerNorm → linear → z ∈ ℝ^{64 × 32}. With a visibility mask, hidden patches are zeroed and excluded as attention keys.
+- **MaskedPredictor:** context latents at visible positions, a learned mask token at hidden ones, + position embedding → 3 blocks → μ and log σ² (clipped to [−8, 4], starts at 0) per patch. `sample(T)`: μ + √T σ ε.
+- **Loss:** (1 − λ) · MSE(μ, z) on hidden patches + λ · SIGReg(z) (per position by default, or pooled) + the σ NLL on the stop-gradient error. λ = 0.05. Targets: the same encoder on the full frame, no stop-gradient.
+- **Masks:** an exact hidden fraction r ~ U[lo, hi] per frame, blob scale in patches.
+- **Status:** step 1 (frames only, no dynamics). Next: a world model on the patch grid.

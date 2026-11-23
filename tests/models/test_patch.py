@@ -1,0 +1,88 @@
+"""Masked-patch JEPA (theory-notes §13): shapes, determinism, no leakage from hidden patches,
+exact mask counts, finite losses, σ's minimiser."""
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+from flax import nnx
+
+from third_brain.data.masks import batch_visible, hidden_mask
+from third_brain.losses.masked import masked_losses, sigreg_per_position
+from third_brain.models.patch import MaskedJEPA, PatchEncoder, patchify
+
+
+def small(seed=0):
+    return MaskedJEPA(latent_dim=8, patch=8, width=32, depth=1, pred_depth=1, heads=2, rngs=nnx.Rngs(seed))
+
+
+def test_patchify_order():
+    x = jnp.arange(16 * 16).reshape(1, 16, 16, 1).astype(jnp.float32)
+    p = patchify(x, 8)  # (1, 4, 64)
+    assert p.shape == (1, 4, 64)
+    assert p[0, 1, 0] == 8 and p[0, 2, 0] == 16 * 8  # patch 1 = top right, patch 2 = bottom left
+
+
+def test_shapes_and_determinism():
+    x = jax.random.uniform(jax.random.key(0), (3, 64, 64, 3))
+    m1, m2 = small(), small()
+    z = m1.encoder(x)
+    assert z.shape == (3, 64, 8)
+    np.testing.assert_array_equal(z, m2.encoder(x))
+    vis = batch_visible(jax.random.key(1), 3, 8, 0.4, 0.4)
+    mu, lv = m1.predictor(m1.encoder(x, vis), vis)
+    assert mu.shape == lv.shape == (3, 64, 8)
+    assert np.all(np.asarray(lv) == 0)  # σ starts at 1
+
+
+def test_hidden_pixels_do_not_leak():
+    enc = PatchEncoder(latent_dim=8, width=32, depth=2, heads=2, rngs=nnx.Rngs(0))
+    x = jax.random.uniform(jax.random.key(0), (1, 64, 64, 3))
+    vis = batch_visible(jax.random.key(1), 1, 8, 0.5, 0.5)  # (1, 64)
+    hid_px = jnp.kron((~vis).reshape(1, 8, 8).astype(jnp.float32), jnp.ones((8, 8)))[..., None]  # (1, 64, 64, 1)
+    x2 = x + hid_px * jax.random.uniform(jax.random.key(2), x.shape)  # change hidden pixels only
+    a, b = enc(x, vis), enc(x2, vis)
+    np.testing.assert_allclose(np.asarray(a)[np.asarray(vis)], np.asarray(b)[np.asarray(vis)], atol=1e-6)
+    assert not np.allclose(enc(x), enc(x2))  # without the mask they do differ
+
+
+def test_mask_counts_and_blobs():
+    for r in (0.1, 0.4, 0.75):
+        for sc in (0.0, 1.5):
+            h = hidden_mask(jax.random.key(3), 8, r, sc)
+            assert int(h.sum()) == round(r * 64)
+    # blobs: hidden patches have more hidden neighbours at larger scale
+    def neighbour_frac(sc):
+        hs = jax.vmap(lambda k: hidden_mask(k, 8, 0.3, sc))(jax.random.split(jax.random.key(4), 200)).reshape(-1, 8, 8)
+        hs = np.asarray(hs)
+        right = (hs[:, :, 1:] & hs[:, :, :-1]).sum() / hs[:, :, :-1].sum()
+        return right
+    assert neighbour_frac(1.5) > neighbour_frac(0.0) + 0.2
+    v = batch_visible(jax.random.key(5), 50, 8, 0.2, 0.6)
+    counts = np.asarray((~v).sum(1))
+    assert counts.min() >= round(0.2 * 64) and counts.max() <= round(0.6 * 64) and counts.std() > 0
+
+
+def test_losses_finite_and_grads():
+    m = small()
+    x = jax.random.uniform(jax.random.key(0), (4, 64, 64, 3))
+    vis = batch_visible(jax.random.key(1), 4, 8, 0.4, 0.4)
+    for on in ("per_position", "pooled"):
+        (loss, aux), g = nnx.value_and_grad(lambda mdl: masked_losses(mdl, jax.random.key(2), x, vis, 0.05, on),
+                                            has_aux=True)(m)
+        assert np.isfinite(float(loss)) and all(np.isfinite(float(v)) for v in aux.values())
+        assert float(jax.tree.reduce(lambda s, l: s + jnp.abs(l).sum(), jax.tree.leaves(nnx.state(g, nnx.Param)), 0.0)) > 0
+
+
+def test_sigma_minimiser_is_mse():
+    """½(s + r e^{−s}) is minimised at s = log r (so σ² → the squared error)."""
+    r = 0.37
+    s = jnp.linspace(-4, 2, 20001)
+    f = 0.5 * (s + r * jnp.exp(-s))
+    assert abs(float(s[jnp.argmin(f)]) - np.log(r)) < 1e-3
+
+
+def test_per_position_sigreg_sees_content_free_grid_as_collapsed():
+    e = jax.random.normal(jax.random.key(0), (64, 8))
+    z_free = jnp.broadcast_to(e[None], (64, 64, 8))  # identical at every position across frames
+    z_gauss = jax.random.normal(jax.random.key(1), (64, 64, 8))
+    assert float(sigreg_per_position(jax.random.key(2), z_free)) > 10 * float(sigreg_per_position(jax.random.key(2), z_gauss))
