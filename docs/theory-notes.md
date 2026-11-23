@@ -324,3 +324,17 @@ What the latents hold: a *jagged, global function of the agent's exact position*
 This is plausibly the same failure as the whole-frame encoder's (the agent supplies the spread, the walls are dropped), now in a form the linear probes don't show. The global attention is what lets every patch carry it, and the predictor can copy it from the visible patches.
 
 **Next test: a local encoder** (`--encoder-radius 0`): each latent is a function of its own 8 × 8 pixels only, so the agent can enter only the one patch it is in. Per position, the spread then has to come from that patch's walls. Those are a handful of discrete configurations, so SIGReg can't be fully satisfied, and its pressure goes into keeping them apart. The prediction (global predictor) still has to infer hidden walls from visible ones. Smoothness is the other option, if locality alone fails: views with the agent jittered by a pixel must map to nearby latents, which kills any scrambling.
+
+**Local encoder (`--encoder-radius 0`, 2026-11-23): walls kept, but the predictor learns only the position prior.**
+
+| held-out mazes | global | local (radius 0) |
+|---|---|---|
+| walls read from the *true* latents (1-NN, same position, training-maze bank) | 0.78 (wall patches 0.53) | **0.99 (wall patches 0.98)** |
+| σ² on wall vs empty hidden patches | lower at walls | **higher at walls (0.47 vs 0.35)** |
+| hidden walls from *predicted* latents (probe trained on predictions, AUC) | — | 0.88 at 25 / 50 / 75% hidden |
+| … position prior alone (how often position p has a wall) | — | 0.89 / 0.88 / 0.88 |
+| … visible neighbours' walls | — | 0.58 / 0.57 / 0.54 |
+
+1. **Locality fixed the "keep" problem.** Each latent now distinguishes its patch's wall configurations almost perfectly, as §13's argument predicted: with no global variable to scramble, per-position SIGReg can only get its spread from the patch's content. (A linear probe shared across positions still reads 0.76: SIGReg scatters the few configurations per position, so they are separable but not by one hyperplane for all positions. Use nonlinear or per-position readouts on these latents.)
+2. **The predictor uses the visible maze not at all.** Its predictions carry exactly the position prior, independent of how much is hidden. Two likely reasons, both measured only indirectly: (a) in spanning-tree mazes a hidden segment is nearly independent of the visible ones (the visible-neighbour score is weak, AUC ≈ 0.57), so there is little to learn beyond the prior and the continuation of half-visible segments; (b) MSE onto scattered atoms is a poor classifier: when unsure, it predicts their mean, which sits near the commonest atom.
+3. **For the world model, (1) is what matters.** In a fully observed maze the walls are in the current frame; the dynamics need to *read* them from the latents, not imagine them. Inpainting maze structure becomes relevant only with partial observability (the egocentric idea, H2).
