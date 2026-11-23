@@ -74,6 +74,7 @@ Prediction head h: an MLP for all variants, so only the recurrence differs.
 - **Cost:** `‖ẑ_H − z_goal‖²` plus a small sum over intermediate steps; `z_goal = f_θ(goal image)`.
 - MPPI as an alternative. Execute the first action(s), replan (MPC).
 - **Learned step-distance cost** (avenue A, theory-notes §11): `models/distance.py` (head φ), `losses/distance.py`, `scripts/train_distance.py` (frozen encoder), planning mode `distance`. Evaluated against BFS step counts on a lattice of agent positions (`probes/distance.py`, evaluation only).
+- **Layout-conditioned distance** (procedural mazes): `LayoutDistanceHead`, d(x, y | e) = ‖φ([z_x, e]) − φ([z_y, e])‖ with e = CNN(real frame); in planning e comes from the current observation and is shared by all imagined states.
 - **Belief models** (`planning/latent.py`): the planner starts from (s_t, z_t), with s filtered on every real frame; imagined rollouts feed ẑ back into the belief, as in training. `replan_every = k` executes k actions open loop per plan (k = 1: ordinary MPC).
 - Implementation, derivations and tuning: `docs/planning.md`.
 

@@ -98,7 +98,12 @@ def load_distance_head(folder: pathlib.Path, run_name: str, latent_dim: int):
     from third_brain.models import DistanceHead
 
     cfg = json.loads((folder / "config.json").read_text())
-    head = DistanceHead(latent_dim, cfg["out_dim"], cfg["hidden"], asym=cfg.get("asym", False), rngs=nnx.Rngs(0))
+    if cfg.get("layout", False):
+        from third_brain.models import LayoutDistanceHead
+
+        head = LayoutDistanceHead(latent_dim, cfg["out_dim"], cfg["hidden"], rngs=nnx.Rngs(0))
+    else:
+        head = DistanceHead(latent_dim, cfg["out_dim"], cfg["hidden"], asym=cfg.get("asym", False), rngs=nnx.Rngs(0))
     graphdef, abstract = nnx.split(head)
     path = (folder / run_name / "checkpoint").resolve()
     if not path.exists():

@@ -26,7 +26,7 @@ import jax.numpy as jnp
 import numpy as np
 from flax import nnx
 
-from third_brain.env import EnvParams, goal_observation, reset, step
+from third_brain.env import EnvParams, goal_observation, render, reset, step
 from third_brain.env.dynamics import move, picks_up_key
 from third_brain.models import encode_uint8, pair_distance
 from third_brain.models.predictors.recurrent import cg_iters_for
@@ -170,9 +170,12 @@ class PlanningSuite:
             self.head_graphdef, self.head_state = nnx.split(distance_head)
             head_graphdef = self.head_graphdef
 
+            layout_cond = getattr(distance_head, "layout_cond", False)
+
             def distance_cost(latents, actions, goal):
                 h = nnx.merge(head_graphdef, goal["head"])
-                d = h.distance(h(latents), goal["phi"])  # (H,) d(ẑ_t → goal)
+                emb = h(latents, goal["e"]) if layout_cond else h(latents)
+                d = h.distance(emb, goal["phi"])  # (H,) d(ẑ_t → goal)
                 return step_cost(d)
 
             self.distance_cost = distance_cost
@@ -227,8 +230,12 @@ class PlanningSuite:
         """(rollout_fn, cost_fn, model, start, goal) for one planning call."""
         start = (s, z) if self.belief else z
         if mode == "distance":
-            phi_goal = nnx.merge(self.head_graphdef, head_state)(z_goal)
-            return self.model_rollout, self.distance_cost, state, start, {"phi": phi_goal, "head": head_state}
+            h = nnx.merge(self.head_graphdef, head_state)
+            if getattr(h, "layout_cond", False):  # layout from the current real frame (fixed within an episode)
+                e = h.layout(render(env_state, self.env_params))
+                return self.model_rollout, self.distance_cost, state, start, {"phi": h(z_goal, e), "head": head_state,
+                                                                             "e": e}
+            return self.model_rollout, self.distance_cost, state, start, {"phi": h(z_goal), "head": head_state}
         if mode == "true_distance":  # `probe` carries the φ lattice here (see run)
             goal = {"grid": probe["grid"], "phi": self._lookup(probe["grid"], env_state.goal_pos), "head": head_state}
             return self.true_rollout, self.lattice_cost, None, env_state.agent_pos, goal

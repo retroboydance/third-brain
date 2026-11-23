@@ -63,3 +63,38 @@ class MaxHead(nnx.Module):
     def distance(self, ea: jax.Array, eb: jax.Array) -> jax.Array:
         k = self.split_at
         return jnp.maximum(self.a.distance(ea[..., :k], eb[..., :k]), self.b.distance(ea[..., k:], eb[..., k:]))
+
+
+class LayoutDistanceHead(nnx.Module):
+    """Distance conditioned on the layout, read from a real frame (procedural mazes).
+
+        e = CNN(frame)                       layout embedding, from the current real observation
+        d(x, y | e) = ‖φ([z_x, e]) − φ([z_y, e])‖₂
+
+    The world model's latent z need not carry the walls (its encoder mostly drops them:
+    experiments/2026-11-23-layout-probe-2); the layout comes from the frame, which the planner
+    always has, and stays fixed within an episode, so it applies to every imagined state too.
+    The CNN is trained by the distance objective, which needs the walls."""
+
+    layout_cond = True
+
+    def __init__(self, latent_dim: int = 64, out_dim: int = 64, hidden: int = 256, depth: int = 2, layout_dim: int = 64,
+                 channels: tuple[int, ...] = (16, 32, 64, 64), *, rngs: nnx.Rngs):
+        from third_brain.models.encoder import Encoder
+
+        self.layout_enc = Encoder(layout_dim, channels, rngs=rngs)
+        self.layers = mlp((latent_dim + layout_dim, *([hidden] * depth), out_dim), rngs)
+        # Start with short distances (edges ≪ 1): otherwise the first steps violate d ≤ 1 everywhere, dual ascent
+        # drives μ up and the pair term stalls (seen in a CPU check: μ ≈ 1100, pair distance stuck near 1).
+        self.layers[-1].kernel.value = 0.1 * self.layers[-1].kernel.value
+        self.asym, self.out_dim = False, out_dim
+
+    def layout(self, frame: jax.Array) -> jax.Array:  # uint8 (..., 64, 64, 3) -> (..., layout_dim)
+        return self.layout_enc(frame.astype(jnp.float32) / 255.0)
+
+    def __call__(self, z: jax.Array, e: jax.Array) -> jax.Array:  # (..., D), (..., layout_dim) broadcastable
+        e = jnp.broadcast_to(e, (*z.shape[:-1], e.shape[-1]))
+        return run_mlp(self.layers, jnp.concatenate([z, e], axis=-1))
+
+    def distance(self, ea: jax.Array, eb: jax.Array) -> jax.Array:
+        return pair_distance(ea, eb)

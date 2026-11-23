@@ -46,8 +46,8 @@ from flax import nnx  # noqa: E402
 
 from third_brain.data import default_policy, rollout_batch  # noqa: E402
 from third_brain.env import EnvState, render, reset  # noqa: E402
-from third_brain.losses import distance_loss  # noqa: E402
-from third_brain.models import DistanceHead, encode_uint8  # noqa: E402
+from third_brain.losses import distance_loss, distance_loss_from_embeddings  # noqa: E402
+from third_brain.models import DistanceHead, LayoutDistanceHead, encode_uint8  # noqa: E402
 from third_brain.probes import encode_all  # noqa: E402
 from third_brain.probes.distance import bfs_steps, greedy_descent, step_lattice  # noqa: E402
 from third_brain.train import env_params, load_checkpoint, load_config  # noqa: E402
@@ -70,6 +70,7 @@ class Args:
     out_dim: int = 64
     hidden: int = 256
     asym: bool = False  # quasimetric head (theory-notes §12): ‖Δφ‖ + max relu(Δψ)
+    layout: bool = False  # procedural mazes: condition the head on the layout read from a real frame
     cap: float = 0.0  # saturate the pair term at ≈ cap steps (0: off; use e.g. 150 with irreversible steps)
     seed: int = 0
     n_goals: int = 24  # evaluation goals (other room on stage 2)
@@ -93,7 +94,10 @@ def find_runs(folder: pathlib.Path, models) -> list[tuple[str, int, pathlib.Path
 
 
 def train_head(encoder, latent_dim: int, params, args: Args, log) -> tuple[DistanceHead, dict]:
-    head = DistanceHead(latent_dim, args.out_dim, args.hidden, asym=args.asym, rngs=nnx.Rngs(args.seed))
+    if args.layout:
+        head = LayoutDistanceHead(latent_dim, args.out_dim, args.hidden, rngs=nnx.Rngs(args.seed))
+    else:
+        head = DistanceHead(latent_dim, args.out_dim, args.hidden, asym=args.asym, rngs=nnx.Rngs(args.seed))
     sched = optax.warmup_cosine_decay_schedule(0.0, args.lr, max(args.steps // 20, 1), args.steps, args.lr / 100)
     opt = nnx.Optimizer(head, optax.adam(sched), wrt=nnx.Param)
     policy = default_policy(params)
@@ -113,8 +117,22 @@ def train_head(encoder, latent_dim: int, params, args: Args, log) -> tuple[Dista
         else:
             idx = jax.random.randint(k_pairs, (args.n_pairs, 2), 0, flat.shape[0])
         cap = args.cap if args.cap > 0 else None
-        grad_fn = nnx.value_and_grad(lambda h: distance_loss(h, z_t, z_next, flat[idx[:, 0]], flat[idx[:, 1]], mu, cap),
-                                     has_aux=True)
+        if args.layout:  # layout from one random real frame of each episode, shared by all its states
+            k_f = jax.random.fold_in(k_pairs, 9)
+            fi = jax.random.randint(k_f, (B,), 0, T + 1)
+            frames = obs[jnp.arange(B), fi]  # (B, 64, 64, 3)
+            e_of = jnp.repeat(jnp.arange(B), T)  # (B·T,) episode of each transition
+            ep_pair = idx[:, 0] // (T + 1)  # (P,) episode of each pair (both ends: same episode)
+
+            def lossf(h):
+                e = h.layout(frames)  # (B, layout_dim)
+                return distance_loss_from_embeddings(h.distance, h(z_t, e[e_of]), h(z_next, e[e_of]),
+                                                     h(flat[idx[:, 0]], e[ep_pair]), h(flat[idx[:, 1]], e[ep_pair]), mu, cap)
+
+            grad_fn = nnx.value_and_grad(lossf, has_aux=True)
+        else:
+            grad_fn = nnx.value_and_grad(lambda h: distance_loss(h, z_t, z_next, flat[idx[:, 0]], flat[idx[:, 1]], mu, cap),
+                                         has_aux=True)
         (loss, aux), grads = grad_fn(head)
         opt.update(head, grads)
         return loss, aux
@@ -221,8 +239,13 @@ def evaluate_procedural(encoder, head, cfg, args: Args) -> tuple[dict, dict]:
                 return render(EnvState(agent_pos=q, agent_vel=jnp.zeros(2), goal_pos=jnp.zeros(2), t=jnp.array(0),
                                        walls=jnp.asarray(w)), params)
 
-            z = encode_all(encoder, np.asarray(jax.vmap(frame)(jnp.asarray(pos)))[None])[0]
-            phi = np.asarray(jax.jit(head)(jnp.asarray(z)))
+            lat_frames = np.asarray(jax.vmap(frame)(jnp.asarray(pos)))
+            z = encode_all(encoder, lat_frames[None])[0]
+            if getattr(head, "layout_cond", False):  # layout from one real frame of this maze (agent anywhere)
+                e = head.layout(jnp.asarray(lat_frames[rng.integers(len(lat_frames))]))
+                phi = np.asarray(jax.jit(head)(jnp.asarray(z), e))
+            else:
+                phi = np.asarray(jax.jit(head)(jnp.asarray(z)))
             G = len(xs)
             for g in rng.choice(len(cells), max(args.n_goals // args.eval_layouts, 2), replace=False):
                 true = bfs_steps(free, offsets, can, tuple(cells[g]))[tuple(cells.T)]
@@ -348,7 +371,8 @@ def main(args: Args) -> pathlib.Path:
     stage = data_cfg.stage
     base = f"{datetime.date.today():%Y-%m-%d}-distance-heads" + (f"-stage{stage}" if stage != 1 else "") + \
         (f"-{data_cfg.layout}" if stage == 2 and data_cfg.layout != "two_rooms" else "") + \
-        (f"-reflect{data_cfg.reflect_prob:g}" if data_cfg.reflect_prob != 1.0 else "") + ("-asym" if args.asym else "")
+        (f"-reflect{data_cfg.reflect_prob:g}" if data_cfg.reflect_prob != 1.0 else "") + ("-asym" if args.asym else "") + \
+        ("-layout" if args.layout else "")
     out, n = args.out_root / base, 2
     while out.exists():
         out, n = args.out_root / f"{base}-{n}", n + 1

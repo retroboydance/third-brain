@@ -166,8 +166,12 @@ def test_procedural_pipeline(tmp_path, monkeypatch):
                                                     seq_len=4, n_pairs=16, hidden=16, out_dim=4, n_goals=4,
                                                     n_starts=2, eval_layouts=2, out_root=tmp_path / "heads"))
     assert "held-out" in (heads / "README.md").read_text()
+    lheads = train_distance.main(train_distance.Args(variants=variants, models=("mlp",), steps=3, batch_episodes=2,
+                                                     seq_len=4, n_pairs=16, hidden=16, out_dim=4, n_goals=4, layout=True,
+                                                     n_starts=2, eval_layouts=2, out_root=tmp_path / "lheads"))
+    assert lheads.name.endswith("-layout")
     m4_planning.main(m4_planning.Args(variants=variants, models=("mlp",), horizons=(4,), replan=(1,), episodes=2,
                                       chunk=2, episode_len=4, n_samples=16, n_elites=4, n_iters=2, maze_seed=1,
-                                      modes=("distance", "probe"), distance_heads=heads, out_root=tmp_path / "out"))
+                                      modes=("distance", "probe"), distance_heads=lheads, out_root=tmp_path / "out"))
     rows = (next((tmp_path / "out").iterdir()) / "metrics.jsonl").read_text()
     assert '"mean_true_steps"' in rows

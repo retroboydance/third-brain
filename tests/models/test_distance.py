@@ -82,3 +82,16 @@ def test_max_head():
     tri = [float(m.distance(e[i], e[k])) <= float(m.distance(e[i], e[j]) + m.distance(e[j], e[k])) + 1e-5
            for i in range(5) for j in range(5) for k in range(5)]
     assert all(tri)  # the max of two quasimetrics is a quasimetric
+
+
+def test_layout_head():
+    from third_brain.models import LayoutDistanceHead
+
+    h = LayoutDistanceHead(8, 4, 16, layout_dim=6, channels=(4, 4, 4, 4), rngs=nnx.Rngs(0))
+    frame = jnp.zeros((64, 64, 3), jnp.uint8)
+    e = h.layout(frame)
+    assert e.shape == (6,)
+    z = jax.random.normal(jax.random.key(0), (5, 8))
+    emb = h(z, e)  # layout broadcast over states
+    assert emb.shape == (5, 4)
+    assert float(h.distance(emb[0], emb[0])) < 1e-3

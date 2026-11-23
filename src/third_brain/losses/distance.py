@@ -24,8 +24,13 @@ def distance_loss(head, z_t: jax.Array, z_next: jax.Array, z_a: jax.Array, z_b: 
     pairs. cap: saturate the pair term at ≈ cap (c · tanh(d / c)), so pairs that can't be reached
     (irreversible steps, §12) don't run away. Returns (loss, aux)."""
     dist = getattr(head, "distance", None) or pair_distance
-    d_edge = dist(head(z_t), head(z_next))  # (E,)
-    d_pair = dist(head(z_a), head(z_b))  # (P,)
+    return distance_loss_from_embeddings(dist, head(z_t), head(z_next), head(z_a), head(z_b), mu, cap)
+
+
+def distance_loss_from_embeddings(dist, e_t, e_next, e_a, e_b, mu, cap: float | None = None):
+    """The same objective on embeddings computed elsewhere (e.g. a layout-conditioned head)."""
+    d_edge = dist(e_t, e_next)  # (E,)
+    d_pair = dist(e_a, e_b)  # (P,)
     penalty = jnp.mean(jax.nn.relu(d_edge - 1.0) ** 2)
     gain = d_pair if cap is None else cap * jnp.tanh(d_pair / cap)
     loss = -jnp.mean(gain) + mu * penalty
