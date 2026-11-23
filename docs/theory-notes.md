@@ -307,3 +307,20 @@ This is an analogy at the level of the formula only. σ is a diagonal Gaussian, 
 1. *Inpainting:* walls read (with a probe fitted on true latents) from the *predicted* latents of hidden patches must beat copying the nearest visible patch's label. That baseline captures local continuity and nothing more.
 2. *Kept content:* walls and agent stay decodable from patch latents. Random-init latents already decode both, because raw pixels do, so the question is whether training keeps them.
 3. *σ:* calibrated (mean σ² ≈ mean squared error), larger on wall patches, and rank-correlated with the error.
+
+**Result of the first step-1 runs (2026-11-23), and a correction.** Both runs (global attention; SIGReg per position / pooled; 20k steps) **dropped the walls again**:
+
+| held-out mazes | random init | per position | pooled |
+|---|---|---|---|
+| a patch's pixels, linearly decoded from its own latent (R²) | 0.96 | 0.15 | 0.06 |
+| its wall label (AUC, one probe per position) | 1.00 | 0.55 | 0.62 |
+| the 40 layout bits from all 64 latents (majority 0.63) | 1.00 | 0.66 | 0.64 |
+| share of latent variance when only the agent moves (maze fixed) | — | 79% | 77% |
+| latents far from the agent move as much as near it | — | yes (0.67 vs 0.62) | yes |
+| latent vs agent position, nearest neighbour 0.8 px away (R²) | — | 0.42 | 0.60 |
+
+What the latents hold: a *jagged, global function of the agent's exact position*. Every patch, however far from the agent, changes when the agent moves by a pixel, and in no simple way. Check 4 above only covered *linear* embeddings, and they need about D factors. **Check 5 shows a nonlinear one doesn't:** one scalar x ~ U(0, 1), scrambled by random cosines z_d = √2 cos(ω_d x + b_d) with ω_d ~ N(0, 100²), gives SIGReg 2.4, about what the trained encoders reached (2.5). A single continuous variable, scrambled, passes SIGReg's 1-D projection tests. So "SIGReg asks for ~D factors" is true only for smooth embeddings; status **established by check** for both halves.
+
+This is plausibly the same failure as the whole-frame encoder's (the agent supplies the spread, the walls are dropped), now in a form the linear probes don't show. The global attention is what lets every patch carry it, and the predictor can copy it from the visible patches.
+
+**Next test: a local encoder** (`--encoder-radius 0`): each latent is a function of its own 8 × 8 pixels only, so the agent can enter only the one patch it is in. Per position, the spread then has to come from that patch's walls. Those are a handful of discrete configurations, so SIGReg can't be fully satisfied, and its pressure goes into keeping them apart. The prediction (global predictor) still has to infer hidden walls from visible ones. Smoothness is the other option, if locality alone fails: views with the agent jittered by a pixel must map to nearby latents, which kills any scrambling.

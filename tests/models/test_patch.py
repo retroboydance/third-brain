@@ -86,3 +86,22 @@ def test_per_position_sigreg_sees_content_free_grid_as_collapsed():
     z_free = jnp.broadcast_to(e[None], (64, 64, 8))  # identical at every position across frames
     z_gauss = jax.random.normal(jax.random.key(1), (64, 64, 8))
     assert float(sigreg_per_position(jax.random.key(2), z_free)) > 10 * float(sigreg_per_position(jax.random.key(2), z_gauss))
+
+
+def test_radius_zero_latent_sees_only_its_patch():
+    enc = PatchEncoder(latent_dim=8, width=32, depth=3, heads=2, radius=0, rngs=nnx.Rngs(0))
+    x = jax.random.uniform(jax.random.key(0), (1, 64, 64, 3))
+    x2 = x.at[:, :8, :8].set(jax.random.uniform(jax.random.key(1), (1, 8, 8, 3)))  # change patch 0 only
+    a, b = np.asarray(enc(x)), np.asarray(enc(x2))
+    assert not np.allclose(a[0, 0], b[0, 0])
+    np.testing.assert_allclose(a[0, 1:], b[0, 1:], atol=1e-6)
+    vis = batch_visible(jax.random.key(2), 1, 8, 0.5, 0.5)
+    assert np.all(np.isfinite(np.asarray(enc(x, vis))))
+
+
+def test_radius_one_receptive_field_grows_with_depth():
+    enc = PatchEncoder(latent_dim=8, width=32, depth=2, heads=2, radius=1, rngs=nnx.Rngs(0))
+    x = jax.random.uniform(jax.random.key(0), (1, 64, 64, 3))
+    x2 = x.at[:, :8, :8].set(0.0)  # patch (0, 0)
+    d = np.abs(np.asarray(enc(x)) - np.asarray(enc(x2))).max(-1)[0].reshape(8, 8)
+    assert d[2, 2] > 0 and d[0, 3] == 0 and d[3, 0] == 0  # 2 blocks × radius 1 = 2 patches away

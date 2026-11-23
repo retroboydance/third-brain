@@ -1,0 +1,35 @@
+{
+  "steps": 20000,
+  "batch": 128,
+  "lr": 0.001,
+  "weight_decay": 0.05,
+  "warmup": 1000,
+  "grad_clip": 1.0,
+  "lam": 0.05,
+  "sigreg_on": "pooled",
+  "num_slices": 256,
+  "mask_ratio": [
+    0.25,
+    0.6
+  ],
+  "mask_scale": 1.0,
+  "latent_dim": 32,
+  "patch": 8,
+  "width": 128,
+  "depth": 4,
+  "pred_depth": 3,
+  "heads": 4,
+  "maze_layouts": 512,
+  "seed": 0,
+  "log_every": 100,
+  "eval_every": 2000,
+  "eval_ratios": [
+    0.25,
+    0.5,
+    0.75
+  ],
+  "n_probe_train": 1024,
+  "n_probe_test": 512,
+  "out_root": "experiments",
+  "eval_only": null
+}

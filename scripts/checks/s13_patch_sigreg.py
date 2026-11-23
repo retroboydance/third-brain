@@ -27,6 +27,11 @@ Checks:
   4. k independent Gaussian factors (e.g. the agent's x, y: k = 2), embedded linearly in
      D = 32 at the best scale: SIGReg against k. It reaches the Gaussian value only near
      k = D: SIGReg asks for about D independent factors of variation per position.
+  5. ...unless the embedding is nonlinear. One scalar x ~ U(0, 1), mapped to D = 32 by
+     random cosines z_d = √2 cos(ω_d x + b_d), ω_d ~ N(0, Ω²): smooth for small Ω, a
+     "hash" of x for large Ω. SIGReg falls to near the Gaussian value as Ω grows: a single
+     continuous variable, scrambled, satisfies SIGReg. (Found in the first masked-patch run:
+     every patch latent was a jagged function of the agent's exact position.)
 """
 
 from __future__ import annotations
@@ -143,13 +148,33 @@ def run(small: bool = False, seed: int = 0):
     results.append(Result("   loss falls with k (monotone)", float(all(np.diff(factor_loss) < 0)), 1.0, 0, absolute=True))
     results.append(Result("   k = 2 is still > 10× the Gaussian value", float(factor_loss[1] > 10 * null_mean()), 1.0, 0,
                           absolute=True))
-    data = dict(ks=ks, factor_loss=factor_loss, trace_pooled=trace_pooled, trace_bit=trace_bit, lower=lower, null=null_mean(), per_pos_free=per_pos_free,
+    # 5. one scalar, scrambled by random cosines of growing frequency
+    x = jax.random.uniform(jax.random.key(seed + 90), (N, 1))
+    omegas = [1.0, 3.0, 10.0, 30.0, 100.0]
+    hash_loss = []
+    for om in omegas:
+        w_ = om * jax.random.normal(jax.random.key(seed + 91), (1, D))
+        b_ = jax.random.uniform(jax.random.key(seed + 92), (1, D), maxval=2 * np.pi)
+        z = np.sqrt(2.0) * jnp.cos(x @ w_ + b_)  # (N, D)
+        hash_loss.append(float(np.mean([sig(jax.random.key(6000 + i), z, M) for i in range(4)])))
+    results.append(Result("5. one scalar, smooth embedding (Ω = 1): SIGReg / collapse", hash_loss[0] / lower, 1.0, 0, assert_it=False))
+    results.append(Result("   one scalar, scrambled (Ω = 100): SIGReg", hash_loss[-1], null_mean(), 0, assert_it=False))
+    results.append(Result("   scrambling one scalar gets within 3× of Gaussian", float(hash_loss[-1] < 3 * null_mean()), 1.0, 0, absolute=True))
+    results.append(Result("   and beats 8 linear factors", float(hash_loss[-1] < factor_loss[3]), 1.0, 0, absolute=True))
+    data = dict(omegas=omegas, hash_loss=hash_loss, ks=ks, factor_loss=factor_loss, trace_pooled=trace_pooled, trace_bit=trace_bit, lower=lower, null=null_mean(), per_pos_free=per_pos_free,
                 pooled_free=pooled_free, per_pos_bit=per_pos_bit, N=N)
     return results, data
 
 
 def plot(data, path):
-    fig, (ax, ax2) = plt.subplots(1, 2, figsize=(12, 4))
+    fig, (ax, ax2, ax3) = plt.subplots(1, 3, figsize=(16, 4))
+    ax3.plot(data["omegas"], data["hash_loss"], "o-", color="#8a3ab9")
+    ax3.axhline(data["lower"], ls="--", color="k", lw=1, label="collapse")
+    ax3.axhline(data["null"], ls=":", color="gray", lw=1, label="Gaussian batch")
+    ax3.set_xscale("log"), ax3.set_yscale("log")
+    ax3.set_xlabel("Ω: how jagged the map from one scalar to ℝ³² is")
+    ax3.set_title("one variable, scrambled, satisfies SIGReg", fontsize=9)
+    ax3.legend(fontsize=7)
     ax.plot(data["trace_pooled"], label="pooled SIGReg, content-free grid (optimised)", color="#c8102e")
     ax.plot(data["trace_bit"], label="per-position SIGReg, one content bit per patch (optimised)", color="#1f5fa8")
     ax.axhline(data["lower"], ls="--", color="k", lw=1, label=f"per-position, content-free = collapse ≈ 0.41·N = {data['lower']:.0f}")

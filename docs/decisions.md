@@ -68,6 +68,7 @@ Newest first within each section. Each entry has the decision and the reason.
 | Masking dial: an exact fraction of patches hidden, drawn per frame from `--mask-ratio lo hi` (default 0.25–0.6); `--mask-scale` sets blob size (0 = independent patches) | Owner's request; exact counts keep different ratios comparable at evaluation |
 | λ = 0.05 for masked-patch runs | LeJEPA's default; the whole-frame runs' λ = 0.01 was tuned for a different loss |
 | Masked-patch work is named `masked_patches`, not M5 | M5 is the distractor milestone in the research plan |
+| Masked-patch encoder gets `--encoder-radius` (local attention; 0 = each latent sees only its own patch); default stays global for old runs | First runs: with global attention every patch latent carried a scrambled copy of the agent's position (SIGReg 2.5, walls dropped; §13 check 5) |
 
 ## Open
 

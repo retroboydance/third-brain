@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 from flax import nnx
 
 
@@ -50,11 +51,23 @@ class Block(nnx.Module):
         return x + self.fc2(nnx.gelu(self.fc1(self.ln2(x))))
 
 
+def local_attention(grid: int, radius: int) -> np.ndarray:
+    """(P, P) bool: patch q may attend to patch k if their Chebyshev distance is ≤ radius."""
+    r, c = np.divmod(np.arange(grid * grid), grid)
+    return np.maximum(np.abs(r[:, None] - r[None]), np.abs(c[:, None] - c[None])) <= radius
+
+
 class PatchEncoder(nnx.Module):
+    """radius < 0: global attention. radius = r ≥ 0: each block attends within r patches, so a
+    latent sees at most depth · r patches away; radius 0 = each latent is a function of its own
+    patch only (§13: global attention let every latent carry a scrambled copy of the agent's
+    position)."""
+
     def __init__(self, latent_dim: int = 32, patch: int = 8, width: int = 128, depth: int = 4, heads: int = 4,
-                 image_size: int = 64, *, rngs: nnx.Rngs):
-        self.patch, self.latent_dim = patch, latent_dim
+                 image_size: int = 64, radius: int = -1, *, rngs: nnx.Rngs):
+        self.patch, self.latent_dim, self.radius = patch, latent_dim, radius
         self.n_patches = (image_size // patch) ** 2
+        self.local = None if radius < 0 else jnp.asarray(local_attention(image_size // patch, radius))  # (P, P)
         self.embed = nnx.Linear(patch * patch * 3, width, rngs=rngs)
         self.pos = nnx.Param(0.02 * jax.random.normal(rngs.params(), (self.n_patches, width)))  # (P, W)
         self.blocks = nnx.List([Block(width, heads, rngs=rngs) for _ in range(depth)])
@@ -66,11 +79,14 @@ class PatchEncoder(nnx.Module):
         Returns (..., P, D). Outputs at hidden positions are meaningless; don't use them."""
         lead = x.shape[:-3]
         h = patchify(x.reshape(-1, *x.shape[-3:]), self.patch)  # (N, P, p·p·3)
-        mask = None
+        mask = None if self.local is None else self.local[None, None]  # (1, 1, P, P)
         if visible is not None:  # static branch
             vis = visible.reshape(-1, self.n_patches)  # (N, P)
             h = h * vis[..., None]  # hidden pixels never enter
-            mask = vis[:, None, None, :]  # (N, 1, 1, P): every query attends to visible keys only
+            keys = vis[:, None, None, :]  # (N, 1, 1, P): every query attends to visible keys only
+            mask = keys if mask is None else mask & keys
+            if self.local is not None:  # a hidden patch may have no visible key in range: let it see itself (zeroed)
+                mask = mask | jnp.eye(self.n_patches, dtype=bool)[None, None]
         h = self.embed(h) + self.pos[...]  # (N, P, W)
         for blk in self.blocks:
             h = blk(h, mask)
@@ -112,6 +128,6 @@ class MaskedJEPA(nnx.Module):
     """Encoder + predictor, one module so one checkpoint holds both."""
 
     def __init__(self, latent_dim: int = 32, patch: int = 8, width: int = 128, depth: int = 4, pred_depth: int = 3,
-                 heads: int = 4, image_size: int = 64, *, rngs: nnx.Rngs):
-        self.encoder = PatchEncoder(latent_dim, patch, width, depth, heads, image_size, rngs=rngs)
+                 heads: int = 4, image_size: int = 64, encoder_radius: int = -1, *, rngs: nnx.Rngs):
+        self.encoder = PatchEncoder(latent_dim, patch, width, depth, heads, image_size, encoder_radius, rngs=rngs)
         self.predictor = MaskedPredictor(latent_dim, self.encoder.n_patches, width, pred_depth, heads, rngs=rngs)

@@ -69,6 +69,7 @@ class Args:
     depth: int = 4
     pred_depth: int = 3
     heads: int = 4
+    encoder_radius: int = -1  # -1 global attention; r ≥ 0 local (0: a latent sees only its own patch)
     maze_layouts: int = 512
     seed: int = 0
     log_every: int = 100
@@ -80,11 +81,12 @@ class Args:
     eval_only: pathlib.Path | None = None  # a trained run: re-evaluate (e.g. other --eval-ratios), write eval.json there
 
 
-MODEL_KEYS = ("latent_dim", "patch", "width", "depth", "pred_depth", "heads")
+MODEL_KEYS = ("latent_dim", "patch", "width", "depth", "pred_depth", "heads", "encoder_radius")
 
 
 def make_model(a: Args, seed: int = 0) -> MaskedJEPA:
-    return MaskedJEPA(a.latent_dim, a.patch, a.width, a.depth, a.pred_depth, a.heads, rngs=nnx.Rngs(seed))
+    return MaskedJEPA(a.latent_dim, a.patch, a.width, a.depth, a.pred_depth, a.heads, encoder_radius=a.encoder_radius,
+                      rngs=nnx.Rngs(seed))
 
 
 def maze_params(a: Args, maze_seed: int):
@@ -229,7 +231,8 @@ def plot_examples(ex: dict, g: int, path: pathlib.Path):
 # ---------------------------------------------------------------- training
 
 def train(a: Args) -> pathlib.Path:
-    tag = f"{a.sigreg_on}-r{a.mask_ratio[0]:g}-{a.mask_ratio[1]:g}-sc{a.mask_scale:g}-s{a.seed}"
+    loc = "" if a.encoder_radius < 0 else f"-local{a.encoder_radius}"
+    tag = f"{a.sigreg_on}{loc}-r{a.mask_ratio[0]:g}-{a.mask_ratio[1]:g}-sc{a.mask_scale:g}-s{a.seed}"
     base = f"{datetime.date.today():%Y-%m-%d}-masked-patches-{tag}"
     out, i = a.out_root / base, 2
     while out.exists():
@@ -345,7 +348,8 @@ def write_readme(out: pathlib.Path, a: Args):
 def eval_only(a: Args):
     run = a.eval_only
     cfg = json.loads((run / "config.json").read_text())
-    a2 = dataclasses.replace(a, **{k: cfg[k] for k in (*MODEL_KEYS, "mask_scale", "maze_layouts")})
+    defaults = {f.name: f.default for f in dataclasses.fields(Args)}  # keys added later: missing = default
+    a2 = dataclasses.replace(a, **{k: cfg.get(k, defaults[k]) for k in (*MODEL_KEYS, "mask_scale", "maze_layouts")})
     model = make_model(a2)
     graphdef, abstract = nnx.split(model)
     nnx.update(model, ocp.StandardCheckpointer().restore((run / "checkpoint").resolve(), abstract))

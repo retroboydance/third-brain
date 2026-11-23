@@ -126,4 +126,5 @@ uv run python scripts/viz/watch_latent_planner.py experiments/<run>  # watch ima
 - Layout-conditioned distance head built (`train_distance --layout`; planner reads the layout from the real frame).
 - Layout heads: held-out ρ 0.74, greedy 0.44 (plain 0.46–0.72 / 0.17–0.39), identical across encoders; planning unchanged (0.33–0.42 vs oracle 0.58–0.74).
 - Masked-patch JEPA (theory-notes §13) built: patch-grid ViT encoder, masked predictor with σ (temperature), per-position SIGReg, mask-ratio dial; `scripts/masked_patches.py`. §13 check: position alone can't satisfy SIGReg in either mode; SIGReg asks for ~D factors.
-- **Next:** run masked-patch step 1 (per-position vs pooled), then a world model on the patch grid.
+- Masked-patch step 1, global attention: walls dropped in both SIGReg modes; latents are a scrambled global function of the agent's position, which SIGReg accepts (§13 check 5). Long horizons (H 64/96): oracle 0.82/0.84, P0 ≈ 0.35, P3+ 0.44/0.46 (3/3 seeds > P0 at H 96).
+- **Next:** masked-patch run with a local encoder (`--encoder-radius 0`); then a world model on the patch grid.
