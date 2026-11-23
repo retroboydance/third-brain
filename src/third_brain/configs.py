@@ -38,6 +38,10 @@ class DataConfig:
     door_center: float = 0.5  # stage 2: doorway centre (y) in the dividing wall
     door_width: float = 0.25  # stage 2: doorway width (agent diameter 0.1); serpentine: 0.25 means its default 0.2
     reflect_prob: float = 1.0  # training data policy: probability a push into a wall is reflected (eval set: 1)
+    maze_cells: int = 5  # layout "procedural": cells per side (5: corridors 0.16 wide, routes up to ≈ 40 steps)
+    maze_layouts: int = 512  # number of training layouts
+    maze_seed: int = 0  # 0: training bank; others: held-out banks
+    maze_extra: int = 1  # walls removed beyond the spanning tree (loops)
     layout: str = "two_rooms"  # stage 2: "two_rooms" or "serpentine" (maze, env/stages.py)
     n_dots: int = 0  # free moving dots (H5 test); 0 = plain stage 1
     dot_motion: Literal["random", "billiard"] = "random"

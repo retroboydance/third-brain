@@ -69,8 +69,8 @@ class OUPolicy:
             low = (p <= self.r_agent + 1e-4) & (carry < 0)
             high = (p >= 1 - self.r_agent - 1e-4) & (carry > 0)
             carry = jnp.where((low | high) & keep, -carry, carry)
-            if self.walls:  # static
-                walls = jnp.asarray(self.walls, jnp.float32).reshape(-1, 4)
+            if self.walls or state.walls.shape[0]:  # static: fixed walls, or this episode's maze walls
+                walls = state.walls if state.walls.shape[0] else jnp.asarray(self.walls, jnp.float32).reshape(-1, 4)
                 n = wall_contact_normals(p, walls, self.r_agent)  # (W, 2), away from each touched wall
                 into = jnp.any((n * carry < 0) & (jnp.abs(n) > 1e-6), axis=0)  # (2,) pushing into a wall
                 carry = jnp.where(into & keep, -carry, carry)

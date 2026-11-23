@@ -143,3 +143,31 @@ def test_gate_key_pipeline(tmp_path, monkeypatch):
                                       modes=("distance", "probe"), distance_heads=heads, out_root=tmp_path / "out"))
     rows = (next((tmp_path / "out").iterdir()) / "metrics.jsonl").read_text()
     assert '"success_r2l"' in rows
+
+
+def test_procedural_pipeline(tmp_path, monkeypatch):
+    """Procedural mazes end to end: train, distance head (evaluated on training and held-out layouts),
+    plan on held-out layouts."""
+    monkeypatch.setattr(eval_set, "EVAL_DIR", tmp_path / "eval-sets")
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import m4_planning
+    import train_distance
+
+    variants = tmp_path / "variants"
+    cfg = TrainConfig(
+        name="mlp-s0", out_root=variants, eval_every=10_000, log_every=1,
+        model=ModelConfig(latent_dim=8, channels=(4, 4, 8, 8), pred_hidden=16, dynamics="mlp", belief_dim=8),
+        loss=LossConfig(num_slices=8, pred_horizon=2),
+        data=DataConfig(stage=2, layout="procedural", maze_layouts=16, batch_episodes=2, seq_len=4, eval_episodes=4),
+        optim=OptimConfig(steps=2, warmup_steps=1),
+    )
+    train.main(cfg)
+    heads = train_distance.main(train_distance.Args(variants=variants, models=("mlp",), steps=3, batch_episodes=2,
+                                                    seq_len=4, n_pairs=16, hidden=16, out_dim=4, n_goals=4,
+                                                    n_starts=2, eval_layouts=2, out_root=tmp_path / "heads"))
+    assert "held-out" in (heads / "README.md").read_text()
+    m4_planning.main(m4_planning.Args(variants=variants, models=("mlp",), horizons=(4,), replan=(1,), episodes=2,
+                                      chunk=2, episode_len=4, n_samples=16, n_elites=4, n_iters=2, maze_seed=1,
+                                      modes=("distance", "probe"), distance_heads=heads, out_root=tmp_path / "out"))
+    rows = (next((tmp_path / "out").iterdir()) / "metrics.jsonl").read_text()
+    assert '"mean_true_steps"' in rows

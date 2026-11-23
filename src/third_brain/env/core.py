@@ -22,7 +22,7 @@ from third_brain.env.state import EnvParams, EnvState, ground_truth
 Info = dict[str, Any]
 
 
-def sample_free_position(key: jax.Array, params: EnvParams, n_tries: int = 32) -> jax.Array:
+def sample_free_position(key: jax.Array, params: EnvParams, n_tries: int = 32, walls: jax.Array | None = None) -> jax.Array:
     """Uniform position where the agent disc fits (inside the arena, off the walls).
 
     Rejection sampling with a fixed number of tries (static shapes): draw
@@ -31,8 +31,20 @@ def sample_free_position(key: jax.Array, params: EnvParams, n_tries: int = 32) -
     """
     r = params.r_agent
     cand = jax.random.uniform(key, (n_tries, 2), minval=r, maxval=1.0 - r)  # (n_tries, 2)
-    free = ~jax.vmap(lambda p: overlaps_wall(p, _solid(params), r))(cand)  # (n_tries,)
+    solid = _solid(params) if walls is None else walls
+    free = ~jax.vmap(lambda p: overlaps_wall(p, solid, r))(cand)  # (n_tries,)
     return cand[jnp.argmax(free)]
+
+
+def episode_walls(key: jax.Array, params: EnvParams) -> jax.Array:
+    """Procedural mazes: draw one layout of the bank. (S, 4) rects, inactive segments off the arena."""
+    from third_brain.env.stages import OFF_ARENA
+
+    seg = jnp.asarray(params.maze_segments, jnp.float32)  # (S, 4)
+    S = seg.shape[0]
+    masks = jnp.asarray([[(m >> k) & 1 for k in range(S)] for m in params.maze_masks], bool)  # (L, S)
+    on = masks[jax.random.randint(key, (), 0, masks.shape[0])]
+    return jnp.where(on[:, None], seg, jnp.asarray(OFF_ARENA, jnp.float32))
 
 
 def _solid(params: EnvParams) -> jax.Array:
@@ -78,6 +90,13 @@ def sample_goal(key: jax.Array, params: EnvParams, agent_pos: jax.Array, n_tries
 
 def reset(key: jax.Array, params: EnvParams) -> tuple[EnvState, jax.Array]:
     k_agent, k_goal = jax.random.split(key)  # unchanged from before dots existed: same seeds, same episodes
+    if params.maze_masks:  # procedural maze: this episode's layout, then start and goal off its walls
+        walls = episode_walls(jax.random.fold_in(key, 4), params)
+        agent_pos = sample_free_position(k_agent, params, walls=walls)
+        state = EnvState(agent_pos=agent_pos, agent_vel=jnp.zeros(2, jnp.float32),
+                         goal_pos=sample_free_position(k_goal, params, walls=walls), t=jnp.array(0, jnp.int32),
+                         walls=walls)
+        return state, render(state, params)
     if params.goal_mode == "gate_test":  # §12 test: start in the right room without the key, goal on the left
         agent_pos = sample_side(k_agent, params, right=True)
     else:
@@ -119,7 +138,7 @@ def reset(key: jax.Array, params: EnvParams) -> tuple[EnvState, jax.Array]:
 def step(key: jax.Array, state: EnvState, action: jax.Array, params: EnvParams) -> tuple[EnvState, jax.Array, Info]:
     """`key` drives the free dots (if any) and, in later stages, the distractor and flicker.
     The agent's own dynamics are deterministic."""
-    pos, vel = move(state.agent_pos, action, params, state.has_key)
+    pos, vel = move(state.agent_pos, action, params, state.has_key, state.walls if params.maze_masks else None)
     state = state.replace(agent_pos=pos, agent_vel=vel, t=state.t + 1)
     if params.key_pos:  # static
         state = state.replace(has_key=state.has_key | picks_up_key(pos, params))

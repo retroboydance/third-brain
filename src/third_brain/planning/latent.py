@@ -135,8 +135,17 @@ class PlanningSuite:
             return jax.lax.scan(body, start, actions)[1]
 
         keyed = bool(env_params.key_pos)
+        mazes = bool(env_params.maze_masks)
 
         def true_rollout(_model, p0, actions):  # (H, A) -> (H, 2); key layouts: p0 = (position, has_key)
+            if mazes:  # procedural mazes: p0 = (position, this episode's walls)
+                p_, w = p0
+
+                def body_m(p, a):
+                    p, _ = move(p, a, env_params, False, w)
+                    return p, p
+
+                return jax.lax.scan(body_m, p_, actions)[1]
             if keyed:
                 def body_k(c, a):
                     p, k = c
@@ -227,7 +236,12 @@ class PlanningSuite:
             return self.model_rollout, latent_cost, state, start, {"z": z_goal}
         if mode == "probe":
             return self.model_rollout, probe_cost, state, start, {"probe": probe, "p": env_state.goal_pos}
-        start = (env_state.agent_pos, env_state.has_key) if self.env_params.key_pos else env_state.agent_pos
+        if self.env_params.maze_masks:
+            start = (env_state.agent_pos, env_state.walls)
+        elif self.env_params.key_pos:
+            start = (env_state.agent_pos, env_state.has_key)
+        else:
+            start = env_state.agent_pos
         return self.true_rollout, true_cost, None, start, {"p": env_state.goal_pos}
 
     def _episode(self, mode: Mode, key, state, probe, head_state):
@@ -266,7 +280,7 @@ class PlanningSuite:
             "goal": env_state.goal_pos,
             "success": success.reshape(-1),  # (T,)
             "start_dist": jnp.linalg.norm(env_state.agent_pos - env_state.goal_pos),
-            "has_key": env_state.has_key, "goal_has_key": env_state.goal_has_key,
+            "has_key": env_state.has_key, "goal_has_key": env_state.goal_has_key, "walls": env_state.walls,
         }
 
     def _episodes(self, mode: Mode, key, state, probe, head_state, n: int):
@@ -280,8 +294,9 @@ class PlanningSuite:
         if mode in ("distance", "true_distance") and self.head_state is None:
             raise ValueError(f"mode {mode!r} needs PlanningSuite(..., distance_head=head)")
         if mode == "true_distance":
-            if self.env_params.key_pos:
-                raise NotImplementedError("true_distance looks φ up by position only; key layouts need the key state too")
+            if self.env_params.key_pos or self.env_params.maze_masks:
+                raise NotImplementedError("true_distance looks φ up by position only; key layouts and procedural "
+                                          "mazes change the frame beyond the position")
             probe = {"grid": self._phi_grid(self.state, self.head_state)}
         return self._run[mode](key, self.state, probe if probe is not None else dummy, self.head_state, n=n)
 

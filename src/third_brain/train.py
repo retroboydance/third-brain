@@ -62,7 +62,9 @@ class WorldModel(nnx.Module):
 def env_params(cfg: TrainConfig):
     """The environment a run was trained on."""
     d = cfg.data
-    layout = {"door_center": d.door_center, "door_width": d.door_width, "layout": d.layout} if d.stage == 2 else {}
+    layout = {"door_center": d.door_center, "door_width": d.door_width, "layout": d.layout,
+              **({"maze_cells": d.maze_cells, "maze_layouts": d.maze_layouts, "maze_seed": d.maze_seed,
+                  "maze_extra": d.maze_extra} if d.layout == "procedural" else {})} if d.stage == 2 else {}
     return make_params(d.stage, n_dots=d.n_dots, dot_motion=d.dot_motion, dot_cue=d.dot_cue, dot_speed=d.dot_speed,
                        dot_collide=d.dot_collide, dot_apart=d.dot_apart, **layout)
 

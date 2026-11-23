@@ -62,6 +62,8 @@ def render_float(state: EnvState, params: EnvParams) -> jax.Array:
     img = jnp.broadcast_to(jnp.asarray(params.background, jnp.float32), (s, s, 3))
     for rect in params.walls:  # static tuple: unrolled
         img = over(img, params.wall_colour, coverage(rect_sd(xy, jnp.asarray(rect)), params))
+    for i in range(state.walls.shape[0]):  # procedural maze: this episode's walls (inactive ones are off-arena)
+        img = over(img, params.wall_colour, coverage(rect_sd(xy, state.walls[i]), params))
     for rect in params.gate:  # one-way gate (always drawn)
         img = over(img, params.gate_colour, coverage(rect_sd(xy, jnp.asarray(rect)), params))
     for rect in params.door:  # locked door: drawn while closed

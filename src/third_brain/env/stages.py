@@ -47,10 +47,76 @@ def gate_key_layout(thickness: float = 0.04) -> dict:
             "gate": ((x0, 0.65, x1, 0.9),), "door": ((x0, 0.1, x1, 0.35),), "key_pos": (0.88, 0.88)}
 
 
-LAYOUTS = ("two_rooms", "serpentine", "gate_key")
+OFF_ARENA = (-10.0, -10.0, -9.9, -9.9)  # where inactive maze segments are parked (never touched, never drawn)
 
 
-def stage2(door_center: float = 0.5, door_width: float = 0.25, layout: str = "two_rooms", **overrides) -> EnvParams:
+def maze_segments(cells: int = 4, thickness: float = 0.04) -> list[tuple[float, float, float, float]]:
+    """Candidate wall segments between neighbouring cells of a cells × cells grid: vertical ones
+    first (between columns i and i+1, row j), then horizontal (between rows j and j+1, column i).
+    Each is extended by half the thickness at both ends so corners close."""
+    h, s = thickness / 2, 1.0 / cells
+    segs = []
+    for i in range(cells - 1):
+        for j in range(cells):
+            x = (i + 1) * s
+            segs.append((x - h, max(j * s - h, 0.0), x + h, min((j + 1) * s + h, 1.0)))
+    for j in range(cells - 1):
+        for i in range(cells):
+            y = (j + 1) * s
+            segs.append((max(i * s - h, 0.0), y - h, min((i + 1) * s + h, 1.0), y + h))
+    return segs
+
+
+def maze_bank(cells: int = 4, n: int = 512, seed: int = 0, extra: int = 2, exclude: frozenset = frozenset()) -> tuple[int, ...]:
+    """n distinct maze layouts as bitmasks over maze_segments(cells) (bit k = segment k present).
+    Each is a random spanning-tree maze (randomised Kruskal: every cell reachable, one route) with
+    `extra` further segments removed, so some layouts have loops. Layouts in `exclude` are skipped
+    (held-out test banks exclude the training bank)."""
+    import numpy as np
+
+    rng = np.random.default_rng(seed)
+    nv = (cells - 1) * cells
+    pairs = [(i * cells + j, (i + 1) * cells + j) for i in range(cells - 1) for j in range(cells)] + \
+            [(i * cells + j, i * cells + j + 1) for j in range(cells - 1) for i in range(cells)]
+    assert len(pairs) == 2 * nv
+    out, seen = [], set(exclude)
+    while len(out) < n:
+        parent = list(range(cells * cells))
+
+        def find(a):
+            while parent[a] != a:
+                parent[a] = parent[parent[a]]
+                a = parent[a]
+            return a
+
+        present = np.ones(len(pairs), bool)
+        for k in rng.permutation(len(pairs)):
+            a, b = find(pairs[k][0]), find(pairs[k][1])
+            if a != b:
+                parent[a] = b
+                present[k] = False  # remove the wall: joins two regions
+        on = np.where(present)[0]
+        present[rng.choice(on, min(extra, len(on)), replace=False)] = False
+        mask = int(sum(1 << int(k) for k in np.where(present)[0]))
+        if mask not in seen:
+            seen.add(mask)
+            out.append(mask)
+    return tuple(out)
+
+
+def procedural(cells: int = 4, n_layouts: int = 512, maze_seed: int = 0, extra: int = 2, **overrides) -> EnvParams:
+    """Stage 2 layout "procedural": every episode draws one of n_layouts random mazes. maze_seed ≠ 0
+    gives a held-out bank (layouts of seed 0 excluded), for testing on mazes never trained on."""
+    exclude = frozenset(maze_bank(cells, n_layouts, 0, extra)) if maze_seed != 0 else frozenset()
+    return dataclasses.replace(EnvParams(stage=2, maze_segments=tuple(maze_segments(cells)),
+                                         maze_masks=maze_bank(cells, n_layouts, maze_seed, extra, exclude)), **overrides)
+
+
+LAYOUTS = ("two_rooms", "serpentine", "gate_key", "procedural")
+
+
+def stage2(door_center: float = 0.5, door_width: float = 0.25, layout: str = "two_rooms", maze_cells: int = 5,
+           maze_layouts: int = 512, maze_seed: int = 0, maze_extra: int = 1, **overrides) -> EnvParams:
     """Walls (environment-spec.md, Stages). layout "two_rooms": one wall with a doorway (move or resize
     it with door_center / door_width); "serpentine": three walls with alternating openings (a maze with
     one long route; door_width sets the opening)."""
@@ -58,6 +124,8 @@ def stage2(door_center: float = 0.5, door_width: float = 0.25, layout: str = "tw
         walls = two_rooms_walls(door_center, door_width)
     elif layout == "serpentine":
         walls = serpentine_walls(gap=door_width if door_width != 0.25 else 0.2)
+    elif layout == "procedural":
+        return procedural(maze_cells, maze_layouts, maze_seed, maze_extra, **overrides)
     elif layout == "gate_key":
         return dataclasses.replace(EnvParams(stage=2, **gate_key_layout()), **overrides)
     else:

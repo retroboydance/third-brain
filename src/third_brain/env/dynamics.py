@@ -27,14 +27,14 @@ def overlaps_wall(p: jax.Array, walls: jax.Array, r: float) -> jax.Array:
 
 
 def move(pos: jax.Array, action: jax.Array, params: EnvParams,
-         has_key: jax.Array | bool = False) -> tuple[jax.Array, jax.Array]:
+         has_key: jax.Array | bool = False, walls: jax.Array | None = None) -> tuple[jax.Array, jax.Array]:
     """One step of motion. Returns (new_pos (2,), actual velocity (2,)).
 
     With a gate / door (layout "gate_key"): the door is solid until has_key; the gate is a
     turnstile: any x-move into or within it must be rightward (y-moves inside are free), so it
     is one-way, left → right, and an agent can't back out of it to the left."""
     r = params.r_agent
-    walls = params.walls_array
+    walls = params.walls_array if walls is None else walls  # procedural mazes pass the episode's walls
     delta = params.v_max * params.dt * jnp.clip(action, -1.0, 1.0)  # (2,)
     p = pos
     special = bool(params.gate or params.door)  # static

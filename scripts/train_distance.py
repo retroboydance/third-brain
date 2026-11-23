@@ -45,7 +45,7 @@ import tyro  # noqa: E402
 from flax import nnx  # noqa: E402
 
 from third_brain.data import default_policy, rollout_batch  # noqa: E402
-from third_brain.env import EnvState, render  # noqa: E402
+from third_brain.env import EnvState, render, reset  # noqa: E402
 from third_brain.losses import distance_loss  # noqa: E402
 from third_brain.models import DistanceHead, encode_uint8  # noqa: E402
 from third_brain.probes import encode_all  # noqa: E402
@@ -76,7 +76,9 @@ class Args:
     n_starts: int = 40  # greedy-descent starts per goal
     log_every: int = 100
     out_root: pathlib.Path = pathlib.Path("experiments")
-    eval_only: pathlib.Path | None = None  # re-evaluate the heads saved in this folder (no training) into a new folder
+    eval_only: pathlib.Path | None = None
+    eval_maze_seeds: tuple[int, ...] = (0, 1)  # procedural mazes: evaluate on training (0) and held-out (1) layouts
+    eval_layouts: int = 8  # layouts per bank  # re-evaluate the heads saved in this folder (no training) into a new folder
 
 
 def find_runs(folder: pathlib.Path, models) -> list[tuple[str, int, pathlib.Path]]:
@@ -104,7 +106,12 @@ def train_head(encoder, latent_dim: int, params, args: Args, log) -> tuple[Dista
         z = jax.lax.stop_gradient(encode_uint8(encoder, obs))  # (B, T+1, D): frozen encoder
         z_t, z_next = z[:, :-1].reshape(B * T, -1), z[:, 1:].reshape(B * T, -1)
         flat = z.reshape(B * (T + 1), -1)
-        idx = jax.random.randint(k_pairs, (args.n_pairs, 2), 0, flat.shape[0])
+        if params.maze_masks:  # procedural mazes: pairs only within an episode (different mazes aren't connected)
+            k_e, k_t = jax.random.split(k_pairs)
+            ep = jax.random.randint(k_e, (args.n_pairs, 1), 0, B)
+            idx = ep * (T + 1) + jax.random.randint(k_t, (args.n_pairs, 2), 0, T + 1)
+        else:
+            idx = jax.random.randint(k_pairs, (args.n_pairs, 2), 0, flat.shape[0])
         cap = args.cap if args.cap > 0 else None
         grad_fn = nnx.value_and_grad(lambda h: distance_loss(h, z_t, z_next, flat[idx[:, 0]], flat[idx[:, 1]], mu, cap),
                                      has_aux=True)
@@ -191,8 +198,62 @@ def evaluate_keyed(encoder, head, params, args: Args) -> tuple[dict, dict]:
     return summary, example
 
 
-def evaluate_costs(encoder, head, params, args: Args) -> tuple[dict, dict]:
+def evaluate_procedural(encoder, head, cfg, args: Args) -> tuple[dict, dict]:
+    """Procedural mazes: costs vs true steps on several layouts from the training bank and from a
+    held-out bank (mazes never seen in training)."""
+    import dataclasses as dc
+
+    out, example = {}, None
+    rng = np.random.default_rng(args.seed)
+    for ms in args.eval_maze_seeds:
+        params = env_params(dc.replace(cfg, data=dc.replace(cfg.data, maze_seed=ms)))
+        states = jax.vmap(lambda k: reset(k, params)[0])(jax.random.split(jax.random.key(500 + ms), args.eval_layouts))
+        sc = {k: {"rho": [], "success": []} for k in ("learned", "latent", "straight")}
+        for li in range(args.eval_layouts):
+            w = np.asarray(states.walls[li])
+            act = tuple(tuple(map(float, r)) for r in w if r[0] > -5)
+            lp = dc.replace(params, walls=act, maze_segments=(), maze_masks=())
+            xs, free, offsets, can = step_lattice(lp)
+            cells = np.argwhere(free)
+            pos = np.stack([xs[cells[:, 0]], xs[cells[:, 1]]], -1).astype(np.float32)
+
+            def frame(q):
+                return render(EnvState(agent_pos=q, agent_vel=jnp.zeros(2), goal_pos=jnp.zeros(2), t=jnp.array(0),
+                                       walls=jnp.asarray(w)), params)
+
+            z = encode_all(encoder, np.asarray(jax.vmap(frame)(jnp.asarray(pos)))[None])[0]
+            phi = np.asarray(jax.jit(head)(jnp.asarray(z)))
+            G = len(xs)
+            for g in rng.choice(len(cells), max(args.n_goals // args.eval_layouts, 2), replace=False):
+                true = bfs_steps(free, offsets, can, tuple(cells[g]))[tuple(cells.T)]
+                costs = {"learned": np.asarray(jax.vmap(head.distance, in_axes=(0, None))(jnp.asarray(phi), jnp.asarray(phi[g]))),
+                         "latent": ((z - z[g]) ** 2).sum(-1), "straight": np.abs(pos - pos[g]).max(-1) / (params.v_max * params.dt)}
+                ok = np.isfinite(true) & (true > 0)
+                starts = rng.choice(np.where(ok)[0], min(args.n_starts, int(ok.sum())), replace=False)
+                for name, c in costs.items():
+                    sc[name]["rho"].append(spearman(c[ok], true[ok]))
+                    grid = np.full((G, G), np.inf)
+                    grid[tuple(cells.T)] = c
+                    sc[name]["success"].append(float(np.mean([greedy_descent(grid, free, offsets, can, tuple(cells[s0]),
+                                                                             tuple(cells[g]), max_steps=4 * G) for s0 in starts])))
+                if example is None and ms != 0:
+                    example = {"cells": cells, "G": G, "goal": cells[g], "true": true, **costs}
+        tag = "train" if ms == 0 else f"heldout{ms}"
+        for name, v in sc.items():
+            out.setdefault(name, {})[f"rho_{tag}"] = float(np.mean(v["rho"]))
+            out[name][f"success_{tag}"] = float(np.mean(v["success"]))
+    for name in out:  # headline numbers: held-out layouts
+        held = [k for k in out[name] if "heldout" in k]
+        out[name]["rho"] = np.mean([out[name][k] for k in held if k.startswith("rho")]) if held else out[name]["rho_train"]
+        out[name]["success"] = np.mean([out[name][k] for k in held if k.startswith("success")]) if held else out[name]["success_train"]
+        out[name]["rho"], out[name]["success"], out[name]["rel"] = float(out[name]["rho"]), float(out[name]["success"]), None
+    return out, example
+
+
+def evaluate_costs(encoder, head, params, args: Args, cfg=None) -> tuple[dict, dict]:
     """Learned vs latent vs straight-line costs against true step counts on the lattice."""
+    if params.maze_masks:
+        return evaluate_procedural(encoder, head, cfg, args)
     if params.key_pos:
         return evaluate_keyed(encoder, head, params, args)
     xs, free, offsets, can = step_lattice(params)
@@ -259,6 +320,17 @@ def plot_maps(examples: dict, path: pathlib.Path):
     plt.close(fig)
 
 
+def maze_table(rows) -> str:
+    if not rows or "success_train" not in rows[0]["learned"]:
+        return ""
+    lines = [f"| {r['model']} | {r['seed']} | " + " | ".join(
+        f"{r[c]['rho_train']:.2f} / {r[c]['success_train']:.2f} | {r[c]['rho_heldout1']:.2f} / {r[c]['success_heldout1']:.2f}"
+        for c in ("straight", "latent", "learned")) + " |" for r in rows if "rho_heldout1" in r["learned"]]
+    return ("Procedural mazes, ρ / greedy on training layouts | held-out layouts:\n\n| model | seed | straight (train) | "
+            "straight (held out) | latent (train) | latent (held out) | learned (train) | learned (held out) |\n"
+            "|---|---|---|---|---|---|---|---|\n" + "\n".join(lines) + "\n\n")
+
+
 def keyed_table(rows) -> str:
     """Key / gate layouts: greedy success per direction (right → left needs the key and the door)."""
     if not rows or "success_r2l" not in rows[0]["learned"]:
@@ -312,7 +384,7 @@ def main(args: Args) -> pathlib.Path:
             ckpt = ocp.StandardCheckpointer()
             ckpt.save((d / "checkpoint").resolve(), nnx.state(head))
             ckpt.wait_until_finished()
-        summary, example = evaluate_costs(encoder, head, params, args)
+        summary, example = evaluate_costs(encoder, head, params, args, cfg)
         (d / "eval.json").write_text(json.dumps(summary, indent=2))
         rows.append({"model": model_name, "seed": seed, "run": run.name, **extra, **summary})
         examples.setdefault(f"{model_name} s{seed}", example)
@@ -341,7 +413,7 @@ def main(args: Args) -> pathlib.Path:
         f"Evaluation: {args.n_goals} goals" + (" in the right room, starts in the left" if stage == 2 else "") +
         f", {args.n_starts} starts each; truth = BFS steps on a lattice of agent positions.\n\n"
         "| model | seed | straight line ρ / greedy | latent ρ / greedy | learned ρ / greedy | learned rel. error |\n"
-        "|---|---|---|---|---|---|\n" + table + "\n\n" + keyed_table(rows) + "`cost_maps.png`.\n\n**Conclusion:** (to fill in)\n")
+        "|---|---|---|---|---|---|\n" + table + "\n\n" + keyed_table(rows) + maze_table(rows) + "`cost_maps.png`.\n\n**Conclusion:** (to fill in)\n")
     print(f"-> {out}")
     return out
 

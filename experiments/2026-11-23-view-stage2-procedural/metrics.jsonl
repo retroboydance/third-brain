@@ -1,0 +1,3 @@
+{"policy": "OU, reflecting (default)", "cells_per_episode": 0.16920000000000002, "kl_to_uniform": 0.023249397038474996, "frac_at_edge": 0.1248019801980198}
+{"policy": "OU, no reflection", "cells_per_episode": 0.12955, "kl_to_uniform": 0.07974106276528188, "frac_at_edge": 0.37183168316831683}
+{"policy": "i.i.d. uniform", "cells_per_episode": 0.0974, "kl_to_uniform": 0.0523720019854459, "frac_at_edge": 0.1665841584158416}

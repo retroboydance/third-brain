@@ -37,6 +37,10 @@ class EnvParams:
     key_pos: tuple[float, ...] = ()  # (x, y) of the key; touching it picks it up for good
     key_radius: float = 0.04
     p_start_key: float = 0.5  # chance an episode starts with the key already taken (data coverage)
+    # procedurally generated mazes (stage 2 layout "procedural"): candidate wall segments on a cell
+    # grid, one bitmask per layout in the bank; each episode draws a layout (state.walls)
+    maze_segments: tuple[Rect, ...] = ()
+    maze_masks: tuple[int, ...] = ()
     goal_mode: str = "any"  # "any": uniform free position; "other_room": opposite side of x = 0.5 from the agent (stage 2)
     # free dots (H5 test): independent moving discs, unaffected by actions; 0 = none
     n_dots: int = 0
@@ -76,6 +80,7 @@ class EnvState:
     dots_vel: jax.Array = dataclasses.field(default_factory=lambda: jnp.zeros((0, 2)))  # (n_dots, 2)
     has_key: jax.Array = dataclasses.field(default_factory=lambda: jnp.array(False))  # () key taken, door open
     goal_has_key: jax.Array = dataclasses.field(default_factory=lambda: jnp.array(False))  # () key state of the goal image
+    walls: jax.Array = dataclasses.field(default_factory=lambda: jnp.zeros((0, 4)))  # (S, 4) procedural mazes: this episode's walls (inactive segments parked off the arena)
 
 
 @struct.dataclass
@@ -95,6 +100,7 @@ class GroundTruth:
     dots_pos: jax.Array  # (n_dots, 2) free dots (H5 test); (0, 2) if none
     dots_vel: jax.Array  # (n_dots, 2)
     has_key: jax.Array  # () stage 2 "gate_key": key taken (False otherwise)
+    walls: jax.Array  # (S, 4) stage 2 "procedural": this episode's walls ((0, 4) otherwise)
 
 
 def ground_truth(state: EnvState) -> GroundTruth:
@@ -114,4 +120,5 @@ def ground_truth(state: EnvState) -> GroundTruth:
         dots_pos=state.dots_pos,
         dots_vel=state.dots_vel,
         has_key=state.has_key,
+        walls=state.walls,
     )

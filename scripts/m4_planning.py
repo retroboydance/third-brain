@@ -72,16 +72,18 @@ class Args:
     goal_mode: str = "auto"  # auto: "other_room" on stage 2 (opposite sides of the wall), else "any"; key layout: "gate_test"
     out_root: pathlib.Path = pathlib.Path("experiments")
     distance_heads: pathlib.Path | None = None  # scripts/train_distance.py output: enables mode "distance"
+    maze_seed: int | None = None  # procedural mazes: plan on this layout bank (e.g. 1 = held-out mazes)
     distance_heads2: pathlib.Path | None = None  # a second heads folder: the cost becomes max(d_1, d_2) (§12)
     resume: pathlib.Path | None = None  # earlier m4-planning folder: reuse its finished cells (same settings required)
 
 
-SAME = ("variants", "episodes", "episode_len", "n_samples", "n_elites", "n_iters", "seed", "goal_mode")
+SAME = ("variants", "episodes", "episode_len", "n_samples", "n_elites", "n_iters", "seed", "goal_mode", "maze_seed")
 
 
 def load_previous(folder: pathlib.Path, args: Args) -> dict[tuple, dict]:
     old = json.loads((folder / "config.json").read_text())
-    diff = [k for k in SAME if str(old.get(k, "auto")) != str(getattr(args, k))]
+    defaults = {f.name: f.default for f in dataclasses.fields(Args)}  # keys added later: missing = default
+    diff = [k for k in SAME if str(old.get(k, defaults[k])) != str(getattr(args, k))]
     if diff:
         raise SystemExit(f"--resume {folder}: settings differ ({diff}); results wouldn't be comparable")
     rows = [json.loads(line) for line in (folder / "metrics.jsonl").read_text().splitlines() if line.strip()]
@@ -127,7 +129,7 @@ def run_cell(suite, mode, args, probe, params):
     min_steps = np.maximum(np.ceil(np.maximum(s["start_dist"] - params.goal_radius, 0) / (params.v_max * params.dt)), 1)
     eff = np.where(s["reached"], np.minimum(min_steps / np.maximum(s["steps_to_goal"], 1), 1), 0.0)
     r = s["reached"]
-    steps = true_steps(params, o["pos"][:, 0], o["goal"], o.get("has_key"), o.get("goal_has_key"))  # (n,) eval only
+    steps = true_steps(params, o["pos"][:, 0], o["goal"], o.get("has_key"), o.get("goal_has_key"), o.get("walls"))
     by_steps = {f"{lo}-{hi}": float(r[(steps >= lo) & (steps < hi)].mean()) if ((steps >= lo) & (steps < hi)).any()
                 else None for lo, hi in STEP_BINS}
     return {"success": float(r.mean()), "final_dist": float(s["final_dist"].mean()),
@@ -150,11 +152,22 @@ STEP_BINS = ((0, 16), (16, 32), (32, 48), (48, 1000))
 _LATTICES: dict = {}
 
 
-def true_steps(params, starts: np.ndarray, goals: np.ndarray, keys=None, goal_keys=None) -> np.ndarray:
+def true_steps(params, starts: np.ndarray, goals: np.ndarray, keys=None, goal_keys=None, walls=None) -> np.ndarray:
     """Minimum number of steps from each start to its goal (BFS on the step lattice; ground truth, for
     evaluation only). One BFS per episode, from the goal. Key layouts: directed lattice with key state."""
     from third_brain.probes.distance import bfs_steps, nearest_cell, nearest_state, step_lattice, steps_to, transition_lattice
 
+    if params.maze_masks:  # procedural: each episode has its own layout
+        out = []
+        for p, g, w in zip(starts, goals, walls):
+            act = tuple(tuple(map(float, r)) for r in np.asarray(w) if r[0] > -5)
+            lp = dataclasses.replace(params, walls=act, maze_segments=(), maze_masks=())
+            key = ("maze", act)
+            if key not in _LATTICES:
+                _LATTICES[key] = step_lattice(lp)
+            xs, free, offsets, can = _LATTICES[key]
+            out.append(bfs_steps(free, offsets, can, nearest_cell(xs, g))[nearest_cell(xs, p)])
+        return np.asarray(out)
     if params.key_pos:
         key = ("directed", params)
         if key not in _LATTICES:
@@ -311,8 +324,14 @@ def main(args: Args) -> None:
             cfg = load_config(d)
             model = load_checkpoint(cfg, d / "checkpoint")
             params = env_params(cfg)
-            mode = args.goal_mode if args.goal_mode != "auto" else ("other_room" if params.stage == 2 else "any")
-            plan_params = dataclasses.replace(params, goal_mode=mode)  # goals don't affect the eval set
+            if args.maze_seed is not None:  # held-out layouts for planning; probe and eval set stay on training ones
+                plan_cfg = dataclasses.replace(cfg, data=dataclasses.replace(cfg.data, maze_seed=args.maze_seed))
+                maze_params = env_params(plan_cfg)
+            else:
+                maze_params = params
+            mode = args.goal_mode if args.goal_mode != "auto" else (
+                "other_room" if params.stage == 2 and not params.maze_masks else "any")
+            plan_params = dataclasses.replace(maze_params, goal_mode=mode)  # goals don't affect the eval set
             obs, _, gt = load_or_make_eval_set(params, default_policy(params), cfg.data.eval_seed,
                                                cfg.data.eval_episodes)
             z = encode_all(model.encoder, obs).reshape(-1, cfg.model.latent_dim)
