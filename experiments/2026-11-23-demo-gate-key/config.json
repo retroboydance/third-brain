@@ -1,0 +1,31 @@
+{
+  "variants": "experiments/2026-11-23-m4-variants-stage2-gate_key-reflect0.1",
+  "heads": "experiments/2026-11-23-distance-heads-stage2-gate_key-reflect0.1",
+  "models": [
+    "mlp"
+  ],
+  "seed": 0,
+  "before": false,
+  "start": [
+    0.75,
+    0.5
+  ],
+  "goal": [
+    0.25,
+    0.5
+  ],
+  "horizon": 16,
+  "n_samples": 256,
+  "n_elites": 32,
+  "n_iters": 5,
+  "max_steps": 100,
+  "plan_key": 0,
+  "fps": 8,
+  "out_root": "experiments",
+  "out": "experiments/2026-11-23-demo-gate-key",
+  "only": [],
+  "compare": "experiments/2026-11-23-m4-variants-stage2-gate_key-reflect0.1",
+  "compare_heads": "experiments/2026-11-23-distance-heads-stage2-gate_key-reflect0.1-asym",
+  "compare_label": "asymmetric distance",
+  "label": "symmetric distance"
+}

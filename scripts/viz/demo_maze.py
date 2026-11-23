@@ -89,6 +89,9 @@ def run_episode(args, run_dir, mode, head):
     env_state, _ = reset(jax.random.key(0), params)
     env_state = env_state.replace(agent_pos=jnp.asarray(args.start, jnp.float32),
                                   goal_pos=jnp.asarray(args.goal, jnp.float32))
+    if params.key_pos:  # gate/key layout: start without the key; the goal image shows the key state it needs
+        need = (args.start[0] > 0.5) and (args.goal[0] < 0.5)
+        env_state = env_state.replace(has_key=jnp.array(False), goal_has_key=jnp.array(need))
     obs = render(env_state, params)
     z_goal = suite.encode(state, goal_observation(env_state, params))
     z = suite.encode(state, obs)
@@ -96,7 +99,7 @@ def run_episode(args, run_dir, mode, head):
     plan = jnp.zeros((args.horizon, 2))
     imagine = jax.jit(lambda st, start, a: decode_positions(suite.model_rollout(st, start, a), probe))
     key = jax.random.key(args.plan_key)
-    path, plans = [np.asarray(env_state.agent_pos)], []
+    path, plans, keys = [np.asarray(env_state.agent_pos)], [], [bool(env_state.has_key)]
     reached = False
     for t in range(args.max_steps):
         key, k_plan, k_step = jax.random.split(key, 3)
@@ -108,16 +111,29 @@ def run_episode(args, run_dir, mode, head):
         s = suite.filter(state, s, z, actions[0])
         plan = shift_plan(actions)
         path.append(np.asarray(env_state.agent_pos))
+        keys.append(bool(env_state.has_key))
         if bool(info["success"]):
             reached = True
             break
-    return {"path": np.array(path), "plans": plans, "reached": reached, "steps": len(plans), "params": params}
+    return {"path": np.array(path), "plans": plans, "reached": reached, "steps": len(plans), "params": params,
+            "keys": np.array(keys)}
 
 
-def draw_maze(ax, params, goal):
+def draw_maze(ax, params, goal, has_key=False):
     ax.add_patch(Rectangle((0, 0), 1, 1, color="#f4f1ea", zorder=0))
     for x0, y0, x1, y1 in params.walls:
         ax.add_patch(Rectangle((x0, y0), x1 - x0, y1 - y0, color="#3b3b3b", zorder=1))
+    for x0, y0, x1, y1 in params.gate:  # one-way gate: green, with arrows pointing the way it lets you through
+        ax.add_patch(Rectangle((x0, y0), x1 - x0, y1 - y0, color="#2e9e4f", zorder=1))
+        for y in np.linspace(y0 + 0.04, y1 - 0.04, 3):
+            ax.annotate("", xy=(x1 + 0.05, y), xytext=(x0 - 0.05, y), arrowprops=dict(arrowstyle="->", color="#2e9e4f", lw=1.5))
+    if not has_key:
+        for x0, y0, x1, y1 in params.door:  # locked door: brown until the key is taken
+            ax.add_patch(Rectangle((x0, y0), x1 - x0, y1 - y0, color="#b36b2c", zorder=1))
+        if params.key_pos:
+            k = params.key_radius
+            ax.add_patch(Rectangle((params.key_pos[0] - k, params.key_pos[1] - k), 2 * k, 2 * k, color="#2bb7e6",
+                                   ec="k", lw=1, zorder=2))
     ax.plot(*goal, marker="*", ms=22, color="#f2c80c", mec="k", mew=1, zorder=5)
     ax.set_xlim(0, 1)
     ax.set_ylim(0, 1)
@@ -131,8 +147,8 @@ def draw_maze(ax, params, goal):
 
 def draw_panel(ax, ep, t, name, goal):
     ax.cla()
-    draw_maze(ax, ep["params"], goal)
     t_ep = min(t, ep["steps"])
+    draw_maze(ax, ep["params"], goal, bool(ep.get("keys", np.zeros(t_ep + 1))[t_ep]) if "keys" in ep else False)
     p = ep["path"][: t_ep + 1]
     ax.plot(p[:, 0], p[:, 1], color=BLUE, lw=2.5, zorder=3, solid_capstyle="round")
     if t < ep["steps"]:
@@ -148,7 +164,7 @@ def draw_panel(ax, ep, t, name, goal):
 
 def make_gif(eps, names, goal, path, fps, footer):
     T = max(e["steps"] for e in eps) + 2 * fps  # hold the last frame for 2 s
-    fig, axes = plt.subplots(1, len(eps), figsize=(3.6 * len(eps), 4.3), dpi=80, squeeze=False)
+    fig, axes = plt.subplots(1, len(eps), figsize=(max(3.6 * len(eps), 9.5), 4.3), dpi=80, squeeze=False)
     axes = axes[0]
     fig.text(0.5, 0.02, footer, ha="center", fontsize=9, color="#444")
 
@@ -198,13 +214,13 @@ def main(args: Args) -> pathlib.Path:
         if cache.exists():
             f = np.load(cache)
             ep = {"path": f["path"], "plans": list(f["plans"]), "reached": bool(f["reached"]), "steps": int(f["steps"]),
-                  "params": env_params(cfg)}
+                  "params": env_params(cfg), **({"keys": f["keys"]} if "keys" in f.files else {})}
         else:
             head = load_distance_head(heads, run_dir.name, cfg.model.latent_dim)
             print(f"{title(name)} ({mode} cost) ...", flush=True)
             ep = run_episode(args, run_dir, mode, head)
             np.savez_compressed(cache, path=ep["path"], plans=np.array(ep["plans"]), reached=ep["reached"],
-                                steps=ep["steps"])
+                                steps=ep["steps"], keys=ep["keys"])
         print(f"  {title(name)}: {'reached' if ep['reached'] else 'not reached'} in {ep['steps']} steps",
               flush=True)
         eps.append(ep)
@@ -213,8 +229,15 @@ def main(args: Args) -> pathlib.Path:
         return out
 
     params = eps[0]["params"]
-    xs, free, off, can = step_lattice(params)
-    shortest = int(bfs_steps(free, off, can, nearest_cell(xs, np.array(args.goal)))[nearest_cell(xs, np.array(args.start))])
+    if params.key_pos:
+        from third_brain.probes.distance import nearest_state, steps_to, transition_lattice
+
+        lat = transition_lattice(params)
+        need = (args.start[0] > 0.5) and (args.goal[0] < 0.5)
+        shortest = int(steps_to(lat, nearest_state(lat, np.array(args.goal), need))[nearest_state(lat, np.array(args.start), False)])
+    else:
+        xs, free, off, can = step_lattice(params)
+        shortest = int(bfs_steps(free, off, can, nearest_cell(xs, np.array(args.goal)))[nearest_cell(xs, np.array(args.start))])
 
     footer = (f"★ goal · blue: the path so far · red dashes: the route the robot is imagining right now · "
               f"shortest possible route: {shortest} steps")
