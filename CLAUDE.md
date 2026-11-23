@@ -114,4 +114,5 @@ uv run python scripts/viz/watch_latent_planner.py experiments/<run>  # watch ima
 - Ghosting measured: maze models imagine through walls (22% of rollouts at 8 steps, 55% at 32). Data option `reflect_prob` added.
 - Collision data (reflect_prob 0.1): ghosting 3–4× lower; maze planning P3 + innovation 0.57–0.69 vs P0 0.36–0.64, ahead at H ≤ 32 in 3/3 seeds (first planning result for P3; needs more seeds).
 - Theory §12 (quasimetric) + check s12: asymmetry needed for one-way shortcuts, not for key/door goal reaching.
-- **Next (proposed):** more seeds for the collision-data comparison; one-way gate layout for §12; later path directness, §11 option (b).
+- 5 seeds, collision data: P3 + innovation ahead at every horizon on average (+0.05–0.13, 16/20 pairs), not significant per horizon.
+- **Next (proposed):** one-way gate layout for §12; later path directness, §11 option (b).

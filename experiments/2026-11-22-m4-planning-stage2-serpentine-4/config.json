@@ -1,0 +1,32 @@
+{
+  "variants": "experiments/2026-11-22-m4-variants-stage2-serpentine-reflect0.1-2",
+  "models": [
+    "mlp",
+    "invariant-innov"
+  ],
+  "seeds": null,
+  "horizons": [
+    8,
+    16,
+    32,
+    64
+  ],
+  "replan": [
+    1
+  ],
+  "modes": [
+    "distance",
+    "true_distance"
+  ],
+  "episodes": 128,
+  "chunk": 64,
+  "episode_len": 120,
+  "n_samples": 256,
+  "n_elites": 32,
+  "n_iters": 5,
+  "seed": 1,
+  "goal_mode": "auto",
+  "out_root": "experiments",
+  "distance_heads": "experiments/2026-11-22-distance-heads-stage2-serpentine-reflect0.1",
+  "resume": null
+}
