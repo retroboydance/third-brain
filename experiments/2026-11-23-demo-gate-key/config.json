@@ -2,7 +2,8 @@
   "variants": "experiments/2026-11-23-m4-variants-stage2-gate_key-reflect0.1",
   "heads": "experiments/2026-11-23-distance-heads-stage2-gate_key-reflect0.1",
   "models": [
-    "mlp"
+    "mlp",
+    "invariant-innov"
   ],
   "seed": 0,
   "before": false,
