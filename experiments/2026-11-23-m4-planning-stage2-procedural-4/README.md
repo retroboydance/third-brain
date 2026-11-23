@@ -30,6 +30,4 @@ Models from `experiments/2026-11-23-m4-variants-stage2-procedural-reflect0.1-cen
 
 Plots: `success.png`, `final_dist.png`, `success_vs_true_steps.png`.
 
-**Conclusion:** (to fill in)
-
 **Conclusion (long horizons):** true dynamics keeps improving (0.74 → 0.82 → 0.84 at H 32/64/96); both learned models stay flat (P0 0.20–0.45, P3+ 0.39–0.49). At H = 96 P3+ beats P0 in 3/3 seeds (0.45/0.45/0.49 vs 0.21/0.41/0.41): H3's direction, small. The gap to the oracle (~0.4) is imagination, not horizon.
