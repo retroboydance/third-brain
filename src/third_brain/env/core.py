@@ -55,6 +55,14 @@ def sample_goal(key: jax.Array, params: EnvParams, agent_pos: jax.Array, n_tries
     """goal_mode "any": sample_free_position (unchanged, so stage 1 episodes are the same).
     "other_room": a free position on the other side of x = 0.5 from the agent, so reaching it
     means going through the doorway (stage 2)."""
+    if params.key_pos and params.goal_mode in ("any", "other_room"):
+        # Key layouts: never put the goal on the key (touching it takes it, so a goal image with the key
+        # still there and the agent on it is an impossible state).
+        if params.goal_mode == "other_room":
+            return jnp.where(agent_pos[0] > 0.5, sample_side(key, params, right=False),
+                             sample_side(key, params, right=True))
+        return jnp.where(jax.random.bernoulli(jax.random.fold_in(key, 3)), sample_side(key, params, right=False),
+                         sample_side(key, params, right=True))
     if params.goal_mode == "any":
         return sample_free_position(key, params)
     if params.goal_mode == "gate_test":  # the agent starts on the right (reset): goal on the left

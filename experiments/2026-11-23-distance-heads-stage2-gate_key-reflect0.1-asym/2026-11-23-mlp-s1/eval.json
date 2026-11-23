@@ -1,0 +1,29 @@
+{
+  "learned": {
+    "rho_r2l": 0.992391189886182,
+    "success_r2l": 0.9958333333333332,
+    "rho_l2r": NaN,
+    "success_l2r": 0.5270833333333333,
+    "rho": NaN,
+    "success": 0.7614583333333333,
+    "rel": null
+  },
+  "latent": {
+    "rho_r2l": 0.25802331487204067,
+    "success_r2l": 0.0,
+    "rho_l2r": NaN,
+    "success_l2r": 0.020833333333333332,
+    "rho": NaN,
+    "success": 0.010416666666666666,
+    "rel": null
+  },
+  "straight": {
+    "rho_r2l": -0.12323250223970127,
+    "success_r2l": 0.004166666666666667,
+    "rho_l2r": NaN,
+    "success_l2r": 0.125,
+    "rho": NaN,
+    "success": 0.06458333333333334,
+    "rel": null
+  }
+}

@@ -116,4 +116,5 @@ uv run python scripts/viz/watch_latent_planner.py experiments/<run>  # watch ima
 - Theory §12 (quasimetric) + check s12: asymmetry needed for one-way shortcuts, not for key/door goal reaching.
 - 5 seeds, collision data: P3 + innovation ahead at every horizon on average (+0.05–0.13, 16/20 pairs), not significant per horizon.
 - Gate/key layout built (one-way gate, locked door, key); asymmetric distance heads; directed ground truth.
-- **Next:** §12 experiment on gate_key: symmetric vs asymmetric heads; later path directness, §11 option (b).
+- §12 on gate_key: asymmetric distance fixes the one-way-gate direction (+0.17, 18/18) but loses the other (−0.09); max(d_sym, d_asym) gets both on the lattice (one seed).
+- **Next (proposed):** plan with max(d_sym, d_asym); later path directness, §11 option (b).

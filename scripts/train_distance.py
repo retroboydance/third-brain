@@ -29,6 +29,7 @@ import datetime
 import json
 import pathlib
 import re
+import sys
 import time
 
 import jax
@@ -75,6 +76,7 @@ class Args:
     n_starts: int = 40  # greedy-descent starts per goal
     log_every: int = 100
     out_root: pathlib.Path = pathlib.Path("experiments")
+    eval_only: pathlib.Path | None = None  # re-evaluate the heads saved in this folder (no training) into a new folder
 
 
 def find_runs(folder: pathlib.Path, models) -> list[tuple[str, int, pathlib.Path]]:
@@ -159,8 +161,11 @@ def evaluate_keyed(encoder, head, params, args: Args) -> tuple[dict, dict]:
     rng = np.random.default_rng(args.seed)
     step = params.v_max * params.dt
     G = len(lat["xs"])
+    off_key = np.linalg.norm(pos - np.asarray(params.key_pos), axis=-1) > params.r_agent + params.key_radius + 0.01
     tasks = {"r2l": (np.where((S[:, 0] == 0) & (pos[:, 0] > 0.55))[0], np.where((S[:, 0] == 1) & (pos[:, 0] < 0.45))[0]),
-             "l2r": (np.where((S[:, 0] == 0) & (pos[:, 0] < 0.45))[0], np.where((S[:, 0] == 0) & (pos[:, 0] > 0.55))[0])}
+             # without the key, a goal touching the key is unreachable (touching it takes it): leave those out
+             "l2r": (np.where((S[:, 0] == 0) & (pos[:, 0] < 0.45))[0],
+                     np.where((S[:, 0] == 0) & (pos[:, 0] > 0.55) & off_key)[0])}
     scores = {k: {f"{m}_{t}": [] for t in tasks for m in ("rho", "success")} for k in ("learned", "latent", "straight")}
     example = None
     for t, (starts_all, goals_all) in tasks.items():
@@ -179,7 +184,7 @@ def evaluate_keyed(encoder, head, params, args: Args) -> tuple[dict, dict]:
                            **{k: v[layer0] for k, v in costs.items()}}
     summary = {}
     for name, sc in scores.items():
-        summary[name] = {k: float(np.mean(v)) for k, v in sc.items()}
+        summary[name] = {k: float(np.nanmean(v)) for k, v in sc.items()}
         summary[name]["rho"] = (summary[name]["rho_r2l"] + summary[name]["rho_l2r"]) / 2
         summary[name]["success"] = (summary[name]["success_r2l"] + summary[name]["success_l2r"]) / 2
         summary[name]["rel"] = None
@@ -295,11 +300,18 @@ def main(args: Args) -> pathlib.Path:
             print(f"  {run.name} step {row['step']:5d}  pair d {row['pair_d']:6.2f}  edge max {row['edge_max']:.2f} "
                   f"(q99 {row['edge_q99']:.2f})  μ {row['mu']:.0f}", flush=True)
 
-        head, extra = train_head(encoder, cfg.model.latent_dim, params, args, log)
-        log_f.close()
-        ckpt = ocp.StandardCheckpointer()
-        ckpt.save((d / "checkpoint").resolve(), nnx.state(head))
-        ckpt.wait_until_finished()
+        if args.eval_only is not None:
+            sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+            from m4_planning import load_distance_head
+
+            head, extra = load_distance_head(args.eval_only, run.name, cfg.model.latent_dim), {"reevaluated": str(args.eval_only)}
+            log_f.close()
+        else:
+            head, extra = train_head(encoder, cfg.model.latent_dim, params, args, log)
+            log_f.close()
+            ckpt = ocp.StandardCheckpointer()
+            ckpt.save((d / "checkpoint").resolve(), nnx.state(head))
+            ckpt.wait_until_finished()
         summary, example = evaluate_costs(encoder, head, params, args)
         (d / "eval.json").write_text(json.dumps(summary, indent=2))
         rows.append({"model": model_name, "seed": seed, "run": run.name, **extra, **summary})
