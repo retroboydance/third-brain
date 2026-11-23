@@ -131,3 +131,48 @@ class MaskedJEPA(nnx.Module):
                  heads: int = 4, image_size: int = 64, encoder_radius: int = -1, *, rngs: nnx.Rngs):
         self.encoder = PatchEncoder(latent_dim, patch, width, depth, heads, image_size, encoder_radius, rngs=rngs)
         self.predictor = MaskedPredictor(latent_dim, self.encoder.n_patches, width, pred_depth, heads, rngs=rngs)
+
+
+class GridDynamics(nnx.Module):
+    """World model on the patch grid (§13 step 2): (z_t (P, D), a_t (A,)) -> N(μ, σ²) over z_{t+1}.
+
+    Tokens = linear(z_p) + position embedding + linear(a) (the action is added to every patch).
+    Global attention (the agent's patch must see the walls around it; the local *encoder* is what
+    stops a scrambled agent code from spreading), then μ = z_t + Δ: most patches don't change
+    from one step to the next, so "no change" is the starting point. log σ² starts at 0.
+    """
+
+    def __init__(self, latent_dim: int = 32, n_patches: int = 64, action_dim: int = 2, width: int = 128,
+                 depth: int = 4, heads: int = 4, *, rngs: nnx.Rngs):
+        self.inp = nnx.Linear(latent_dim, width, rngs=rngs)
+        self.act = nnx.Linear(action_dim, width, rngs=rngs)
+        self.pos = nnx.Param(0.02 * jax.random.normal(rngs.params(), (n_patches, width)))  # (P, W)
+        self.blocks = nnx.List([Block(width, heads, rngs=rngs) for _ in range(depth)])
+        self.ln = nnx.LayerNorm(width, rngs=rngs)
+        self.delta = nnx.Linear(width, latent_dim, kernel_init=nnx.initializers.zeros, rngs=rngs)
+        self.logvar = nnx.Linear(width, latent_dim, kernel_init=nnx.initializers.zeros, rngs=rngs)
+
+    def __call__(self, z: jax.Array, a: jax.Array) -> tuple[jax.Array, jax.Array]:
+        """z (..., P, D), a (..., A) -> μ, log σ² (..., P, D)."""
+        lead = z.shape[:-2]
+        zf = z.reshape(-1, *z.shape[-2:])  # (N, P, D)
+        h = self.inp(zf) + self.pos[...] + self.act(a.reshape(-1, a.shape[-1]))[:, None, :]  # (N, P, W)
+        for blk in self.blocks:
+            h = blk(h)
+        h = self.ln(h)
+        mu = zf + self.delta(h)
+        lv = jnp.clip(self.logvar(h), -8.0, 4.0)
+        return mu.reshape(*lead, *zf.shape[1:]), lv.reshape(*lead, *zf.shape[1:])
+
+    def sample(self, key: jax.Array, z: jax.Array, a: jax.Array, temperature: float = 0.0) -> jax.Array:
+        mu, lv = self(z, a)
+        return mu + jnp.sqrt(temperature) * jnp.exp(0.5 * lv) * jax.random.normal(key, mu.shape)
+
+
+class GridWorldModel(nnx.Module):
+    """Local patch encoder (radius 0 by default) + grid dynamics; one checkpoint."""
+
+    def __init__(self, latent_dim: int = 32, patch: int = 8, width: int = 128, enc_depth: int = 4, dyn_depth: int = 4,
+                 heads: int = 4, image_size: int = 64, encoder_radius: int = 0, *, rngs: nnx.Rngs):
+        self.encoder = PatchEncoder(latent_dim, patch, width, enc_depth, heads, image_size, encoder_radius, rngs=rngs)
+        self.dynamics = GridDynamics(latent_dim, self.encoder.n_patches, 2, width, dyn_depth, heads, rngs=rngs)

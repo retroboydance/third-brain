@@ -105,3 +105,28 @@ def test_radius_one_receptive_field_grows_with_depth():
     x2 = x.at[:, :8, :8].set(0.0)  # patch (0, 0)
     d = np.abs(np.asarray(enc(x)) - np.asarray(enc(x2))).max(-1)[0].reshape(8, 8)
     assert d[2, 2] > 0 and d[0, 3] == 0 and d[3, 0] == 0  # 2 blocks × radius 1 = 2 patches away
+
+
+def test_grid_dynamics_shapes_identity_start_and_determinism():
+    from third_brain.models.patch import GridWorldModel
+    m = GridWorldModel(latent_dim=8, width=32, enc_depth=1, dyn_depth=1, heads=2, rngs=nnx.Rngs(0))
+    x = jax.random.uniform(jax.random.key(0), (2, 3, 64, 64, 3))
+    z = m.encoder(x)
+    assert z.shape == (2, 3, 64, 8)
+    a = jax.random.uniform(jax.random.key(1), (2, 3, 2), minval=-1, maxval=1)
+    mu, lv = m.dynamics(z, a)
+    assert mu.shape == lv.shape == (2, 3, 64, 8)
+    np.testing.assert_allclose(mu, z, atol=1e-6)  # Δ starts at zero: "nothing moves"
+    m2 = GridWorldModel(latent_dim=8, width=32, enc_depth=1, dyn_depth=1, heads=2, rngs=nnx.Rngs(0))
+    np.testing.assert_array_equal(m2.encoder(x), z)
+
+
+def test_segments_cross():
+    import pathlib
+    import sys
+    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "scripts"))
+    from grid_world_model import segments_cross
+    walls = np.array([[[0.49, 0.2, 0.51, 0.8], [-10, -10, -9.9, -9.9]]])  # one vertical wall at x = 0.5
+    p = np.array([[[0.4, 0.5], [0.4, 0.9], [0.4, 0.5]]])
+    q = np.array([[[0.6, 0.5], [0.6, 0.9], [0.45, 0.5]]])
+    np.testing.assert_array_equal(segments_cross(p, q, walls), [[True, False, False]])

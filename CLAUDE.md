@@ -129,4 +129,5 @@ uv run python scripts/viz/watch_latent_planner.py experiments/<run>  # watch ima
 - Masked-patch step 1, global attention: walls dropped in both SIGReg modes; latents are a scrambled global function of the agent's position, which SIGReg accepts (§13 check 5). Long horizons (H 64/96): oracle 0.82/0.84, P0 ≈ 0.35, P3+ 0.44/0.46 (3/3 seeds > P0 at H 96).
 - Local encoder (radius 0): walls kept (1-NN 0.99); masked predictor learns only the position prior. GIF: `experiments/2026-11-23-demo-masked`.
 - Hierarchical JEPA (H-JEPA, Zhang et al. 2026: SIGReg per level, AntMaze 18% -> 73%) noted as a later option; not started (owner: keep in mind).
-- **Next (proposed):** world model on the radius-0 patch grid (step 2), planning on held-out mazes.
+- Step 2 built: `scripts/grid_world_model.py` (local patch encoder + grid dynamics; wall-crossing test of decoded imagination on held-out mazes vs a wall-blind replay).
+- **Next:** run step 2; then planning on held-out mazes with the grid model.

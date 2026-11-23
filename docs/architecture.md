@@ -95,4 +95,5 @@ For k up to 100 steps of open-loop rollout: prediction error, SIGReg statistic o
 - **MaskedPredictor:** context latents at visible positions, a learned mask token at hidden ones, + position embedding → 3 blocks → μ and log σ² (clipped to [−8, 4], starts at 0) per patch. `sample(T)`: μ + √T σ ε.
 - **Loss:** (1 − λ) · MSE(μ, z) on hidden patches + λ · SIGReg(z) (per position by default, or pooled) + the σ NLL on the stop-gradient error. λ = 0.05. Targets: the same encoder on the full frame, no stop-gradient.
 - **Masks:** an exact hidden fraction r ~ U[lo, hi] per frame, blob scale in patches.
-- **Status:** step 1 (frames only, no dynamics). Next: a world model on the patch grid.
+- **Step 1 finding:** global attention lets every latent carry a scrambled agent position; use `encoder_radius = 0` (walls kept, 1-NN 0.99).
+- **GridDynamics (step 2, `scripts/grid_world_model.py`):** tokens = linear(z_p) + position + linear(action), 4 global-attention blocks, μ = z_t + Δ (Δ starts at 0), log σ². Trained with K-step open-loop rollouts (K = 4) + per-position SIGReg + σ NLL. Evaluated by decoding grids with the nearest training-maze patch and checking the decoded agent path against the held-out maze's walls.
