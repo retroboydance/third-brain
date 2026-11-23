@@ -30,6 +30,10 @@ class LossConfig:
     pred_horizon: int = 4  # K: open-loop prediction steps (≤ data.seq_len). 4: avoids the billiard trap (decisions.md)
     num_slices: int = 256  # SIGReg directions M
     stop_grad_target: bool = False  # ablation; LeJEPA uses no stop-gradient
+    # What SIGReg sees: "frames" (every latent, LeJEPA) or "episode_centred" (z − its episode's mean). With
+    # procedural mazes the layout alone can make the batch Gaussian, so the encoder drops the agent; centring
+    # removes that shortcut: the spread must come from what changes within an episode.
+    sigreg_on: str = "frames"
 
 
 @dataclasses.dataclass(frozen=True)

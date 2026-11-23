@@ -1,0 +1,29 @@
+{
+  "learned": {
+    "rho_train": 0.035084409136119925,
+    "success_train": 0.06770833333333333,
+    "rho_heldout1": 0.029179787878292757,
+    "success_heldout1": 0.08124999999999999,
+    "rho": 0.029179787878292757,
+    "success": 0.08124999999999999,
+    "rel": null
+  },
+  "latent": {
+    "rho_train": 0.05182395940627738,
+    "success_train": 0.05937499999999999,
+    "rho_heldout1": -0.0025121465645150088,
+    "success_heldout1": 0.090625,
+    "rho": -0.0025121465645150088,
+    "success": 0.090625,
+    "rel": null
+  },
+  "straight": {
+    "rho_train": 0.7499793388131772,
+    "success_train": 0.15937500000000002,
+    "rho_heldout1": 0.6989589147065828,
+    "success_heldout1": 0.2125,
+    "rho": 0.6989589147065828,
+    "success": 0.2125,
+    "rel": null
+  }
+}

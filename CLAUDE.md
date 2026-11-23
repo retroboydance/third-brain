@@ -119,4 +119,5 @@ uv run python scripts/viz/watch_latent_planner.py experiments/<run>  # watch ima
 - §12 on gate_key: asymmetric distance fixes the one-way-gate direction (+0.17, 18/18) but loses the other (−0.09); max(d_sym, d_asym) gets both on the lattice (one seed).
 - max(d_sym, d_asym): gate/key planning 0.92–0.93 overall (right → left ≈ 1.00, left → right 0.84–0.87), best in 6/6 pairs.
 - Procedural mazes built (bank of random 5 × 5 mazes per episode, held-out banks), planning/eval on held-out layouts.
-- **Next:** train world models + distance heads on procedural mazes; plan on held-out layouts.
+- Procedural mazes, first run: encoders learned the layout and dropped the agent (kNN R² ≈ −0.9). Option `loss.sigreg_on = episode_centred` added.
+- **Next:** sweep sigreg_on × λ (memoryless, 1 seed) for an encoder that keeps the agent; then world models, distance heads, held-out planning.

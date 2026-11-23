@@ -59,6 +59,7 @@ class Args:
     models: tuple[str, ...] = tuple(MODELS)
     stage: int = 1  # 2: walls (B4)
     layout: str = "two_rooms"  # stage 2: two_rooms or serpentine (maze)
+    sigreg_on: str = "frames"  # or "episode_centred" (procedural mazes: see LossConfig)
     reflect_prob: float = 1.0  # training data: probability a push into a wall is reflected (< 1: keep collisions)
     n_dots: int = 0
     dot_motion: str = "random"
@@ -92,7 +93,8 @@ def learned_p3(run):
 def main(args: Args) -> None:
     base = f"{datetime.date.today():%Y-%m-%d}-m4-variants" + (f"-stage{args.stage}" if args.stage != 1 else "") + \
         (f"-T{args.seq_len}" if args.seq_len != 16 else "") + (f"-{args.layout}" if args.layout != "two_rooms" else "") + \
-        (f"-reflect{args.reflect_prob:g}" if args.reflect_prob != 1.0 else "")
+        (f"-reflect{args.reflect_prob:g}" if args.reflect_prob != 1.0 else "") + \
+        ("-centred" if args.sigreg_on == "episode_centred" else "")
     out, n = args.out_root / base, 2
     while out.exists():
         out, n = args.out_root / f"{base}-{n}", n + 1
@@ -101,7 +103,7 @@ def main(args: Args) -> None:
     for name in args.models:
         for seed in args.seeds:
             cfg = TrainConfig(name=f"{name}-s{seed}", seed=seed, model=ModelConfig(**MODELS[name]),
-                              loss=LossConfig(lam=args.lam, pred_horizon=args.horizon),
+                              loss=LossConfig(lam=args.lam, pred_horizon=args.horizon, sigreg_on=args.sigreg_on),
                               data=DataConfig(stage=args.stage, layout=args.layout, reflect_prob=args.reflect_prob, n_dots=args.n_dots, dot_motion=args.dot_motion,
                                               seq_len=args.seq_len, batch_episodes=args.batch_episodes),
                               optim=OptimConfig(steps=args.steps), eval_every=args.eval_every, out_root=out)

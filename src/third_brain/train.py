@@ -97,7 +97,13 @@ def make_train_step(cfg: TrainConfig, env_params, policy):
                 l_pred, per_k = multistep_loss(model.predictor, z, actions, K, cfg.loss.stop_grad_target)
             else:
                 l_pred, per_k = belief_multistep_loss(model.dynamics, z, actions, K, cfg.loss.stop_grad_target)
-            l_sig = sigreg(k_sig, z.reshape(-1, D), sig_cfg)
+            if cfg.loss.sigreg_on == "episode_centred":  # static
+                zs = z - jnp.mean(z, axis=1, keepdims=True)  # (B, T+1, D): within-episode variation only
+            elif cfg.loss.sigreg_on == "frames":
+                zs = z
+            else:
+                raise ValueError(f"unknown loss.sigreg_on {cfg.loss.sigreg_on!r}")
+            l_sig = sigreg(k_sig, zs.reshape(-1, D), sig_cfg)
             return total_loss(l_pred, l_sig, cfg.loss.lam), (l_pred, per_k, l_sig, z)
 
         (loss, (l_pred, per_k, l_sig, z)), grads = nnx.value_and_grad(loss_fn, has_aux=True)(model)
