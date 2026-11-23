@@ -1,0 +1,57 @@
+{
+  "name": "mlp-s1",
+  "seed": 1,
+  "model": {
+    "latent_dim": 64,
+    "channels": [
+      32,
+      64,
+      128,
+      128
+    ],
+    "pred_hidden": 256,
+    "pred_depth": 2,
+    "pred_residual": true,
+    "dynamics": "mlp",
+    "belief_dim": 64,
+    "p3_input": "z"
+  },
+  "loss": {
+    "lam": 0.01,
+    "pred_horizon": 4,
+    "num_slices": 256,
+    "stop_grad_target": false,
+    "sigreg_on": "episode_centred"
+  },
+  "data": {
+    "stage": 2,
+    "door_center": 0.5,
+    "door_width": 0.25,
+    "reflect_prob": 0.1,
+    "maze_cells": 5,
+    "maze_layouts": 512,
+    "maze_seed": 0,
+    "maze_extra": 1,
+    "layout": "procedural",
+    "n_dots": 0,
+    "dot_motion": "random",
+    "dot_cue": false,
+    "dot_speed": 0.6,
+    "dot_collide": true,
+    "dot_apart": false,
+    "batch_episodes": 32,
+    "seq_len": 16,
+    "eval_seed": 12345,
+    "eval_episodes": 64
+  },
+  "optim": {
+    "lr": 0.0005,
+    "weight_decay": 0.0005,
+    "warmup_steps": 200,
+    "steps": 6000,
+    "grad_clip": 1.0
+  },
+  "log_every": 50,
+  "eval_every": 1000,
+  "out_root": "experiments/2026-11-23-m4-variants-stage2-procedural-reflect0.1-centred-4"
+}
