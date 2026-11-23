@@ -65,6 +65,8 @@ class Args:
     lam: float = 0.05
     sigreg_on: str = "per_position"
     num_slices: int = 256
+    sigreg_frames: int = 0  # SIGReg per position on this many random frames of the batch (0 = all)
+    remat: bool = True  # recompute world-model activations in the backward pass (GPU memory: 7.8 GiB -> see decisions.md)
     latent_dim: int = 32
     patch: int = 8
     width: int = 128
@@ -296,6 +298,47 @@ def plot_eval(out, err, err_copy, pos_i, true_pos, ci, vi, cb):
 
 # ---------------------------------------------------------------- training
 
+def make_train_step(a: Args, params, policy):
+    T, K, B = a.seq_len, a.horizon, a.batch
+    S = T - K + 1
+    sig_cfg = SIGRegConfig(num_slices=a.num_slices)
+
+    def train_step(model, opt, key):
+        k_data, k_sig, k_sub = jax.random.split(key, 3)
+        obs, actions, _gt = rollout_batch(k_data, params, policy, T, B)  # gt discarded: SSL
+
+        def loss_fn(m):
+            x = obs.astype(jnp.float32) / 255.0
+            z = (nnx.remat(lambda e, xx: e(xx))(m.encoder, x) if a.remat else m.encoder(x))  # (B, T+1, P, D)
+            cur = z[:, :S]
+            l_pred = l_sig_nll = 0.0
+            first = None
+            dyn = nnx.remat(lambda d, zz, aa: d(zz, aa)) if a.remat else (lambda d, zz, aa: d(zz, aa))
+            for k in range(K):  # static
+                mu, lv = dyn(m.dynamics, cur, actions[:, k:k + S])  # (B, S, P, D)
+                sq = (mu - z[:, k + 1:k + 1 + S]) ** 2
+                l_pred = l_pred + sq.mean()
+                r = jax.lax.stop_gradient(sq)
+                l_sig_nll = l_sig_nll + (0.5 * (lv + r * jnp.exp(-lv))).mean()
+                first = sq.mean() if first is None else first
+                cur = mu
+            zf = z.reshape(-1, *z.shape[-2:])  # (B·(T+1), P, D)
+            if 0 < a.sigreg_frames < zf.shape[0]:  # static: SIGReg on a random subset of frames (memory)
+                zf = zf[jax.random.choice(k_sub, zf.shape[0], (a.sigreg_frames,), replace=False)]
+            sig = sigreg_per_position if a.sigreg_on == "per_position" else sigreg_pooled
+            l_sig = sig(k_sig, zf, sig_cfg)
+            loss = (1 - a.lam) * l_pred / K + a.lam * l_sig + l_sig_nll / K
+            copy = ((z[:, 1:] - z[:, :-1]) ** 2).mean()
+            return loss, {"loss_without_sigma": (1 - a.lam) * l_pred / K + a.lam * l_sig, "pred": l_pred / K,
+                          "pred_k1": first, "copy_k1": copy, "sigreg": l_sig, "sigma_nll": l_sig_nll / K}
+
+        (_, mtr), grads = nnx.value_and_grad(loss_fn, has_aux=True)(model)
+        opt.update(model, grads)
+        return {**mtr, "grad_norm": optax.tree.norm(grads)}
+
+    return nnx.jit(train_step)
+
+
 def train(a: Args) -> pathlib.Path:
     loc = "global" if a.encoder_radius < 0 else f"local{a.encoder_radius}"
     base = f"{datetime.date.today():%Y-%m-%d}-grid-wm-{loc}-{a.sigreg_on}-K{a.horizon}-s{a.seed}"
@@ -316,35 +359,7 @@ def train(a: Args) -> pathlib.Path:
     T, K, B = a.seq_len, a.horizon, a.batch
     S = T - K + 1
 
-    @nnx.jit
-    def train_step(model, opt, key):
-        k_data, k_sig = jax.random.split(key)
-        obs, actions, _gt = rollout_batch(k_data, params, policy, T, B)  # gt discarded: SSL
-
-        def loss_fn(m):
-            z = m.encoder(obs.astype(jnp.float32) / 255.0)  # (B, T+1, P, D)
-            cur = z[:, :S]
-            l_pred = l_sig_nll = 0.0
-            first = None
-            for k in range(K):  # static
-                mu, lv = m.dynamics(cur, actions[:, k:k + S])  # (B, S, P, D)
-                sq = (mu - z[:, k + 1:k + 1 + S]) ** 2
-                l_pred = l_pred + sq.mean()
-                r = jax.lax.stop_gradient(sq)
-                l_sig_nll = l_sig_nll + (0.5 * (lv + r * jnp.exp(-lv))).mean()
-                first = sq.mean() if first is None else first
-                cur = mu
-            zf = z.reshape(-1, *z.shape[-2:])  # (B·(T+1), P, D)
-            sig = sigreg_per_position if a.sigreg_on == "per_position" else sigreg_pooled
-            l_sig = sig(k_sig, zf, sig_cfg)
-            loss = (1 - a.lam) * l_pred / K + a.lam * l_sig + l_sig_nll / K
-            copy = ((z[:, 1:] - z[:, :-1]) ** 2).mean()
-            return loss, {"loss_without_sigma": (1 - a.lam) * l_pred / K + a.lam * l_sig, "pred": l_pred / K,
-                          "pred_k1": first, "copy_k1": copy, "sigreg": l_sig, "sigma_nll": l_sig_nll / K}
-
-        (_, mtr), grads = nnx.value_and_grad(loss_fn, has_aux=True)(model)
-        opt.update(model, grads)
-        return {**mtr, "grad_norm": optax.tree.norm(grads)}
+    train_step = make_train_step(a, params, policy)
 
     log = (out / "metrics.jsonl").open("a")
 
