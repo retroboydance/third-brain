@@ -56,3 +56,43 @@ def ghost_rate(model, params, probe, key: jax.Array, n: int = 256, warmup: int =
     out["pos_error_px"] = [float(np.linalg.norm(dec[:, k - 1] - tr[:, k - 1], axis=-1).mean() * params.image_size)
                            for k in at]
     return out
+
+
+def impossible_rate(model, params, probe, key: jax.Array, n: int = 64, warmup: int = 4, K: int = 16,
+                    at: tuple[int, ...] = (4, 8, 16), slack: int = 2) -> dict:
+    """Ghosting for any layout (procedural mazes included): after k imagined steps, is the decoded
+    position one the agent could not have reached from its start in k steps (true step count > k +
+    slack)? Episodes from the collision-heavy policy (reflect_prob 0), as in ghost_rate."""
+    import dataclasses as dc
+
+    from third_brain.probes.distance import bfs_steps, nearest_cell, step_lattice
+
+    policy = OUPolicy(r_agent=params.r_agent, walls=params.walls, reflect_prob=0.0)
+    obs, actions, gt = rollout_batch(key, params, policy, warmup + K, n)
+    obs, actions = np.asarray(obs), np.asarray(actions)
+    z = encode_all(model.encoder, obs)
+    a = jnp.asarray(actions[:, warmup : warmup + K])
+    if hasattr(model, "predictor"):
+        zz, _ = _imagine_jit(model.predictor, "predictor", jnp.asarray(z[:, warmup]), None, a)
+    else:
+        s = filter_all(model.dynamics, z[:, : warmup + 1], actions[:, :warmup])
+        zz, _ = _imagine_jit(model.dynamics, "belief", jnp.asarray(z[:, warmup]), jnp.asarray(s[:, warmup]), a)
+    dec = probe.predict(np.asarray(zz).reshape(-1, z.shape[-1])).reshape(n, K, 2)
+    real = probe.predict(z[:, warmup + 1 : warmup + 1 + K].reshape(-1, z.shape[-1])).reshape(n, K, 2)
+    start = np.asarray(gt.agent_pos)[:, warmup]
+    walls = np.asarray(gt.walls)[:, 0] if np.asarray(gt.walls).shape[-2] else None
+    bad = np.zeros((n, len(at)), bool)
+    floor = np.zeros((n, len(at)), bool)  # the same test on decoded *real* latents: probe error alone
+    for e in range(n):
+        if walls is not None:
+            act = tuple(tuple(map(float, r)) for r in walls[e] if r[0] > -5)
+            lp = dc.replace(params, walls=act, maze_segments=(), maze_masks=())
+        else:
+            lp = params
+        xs, free, offsets, can = step_lattice(lp)
+        d = bfs_steps(free, offsets, can, nearest_cell(xs, start[e]))
+        for j, k in enumerate(at):
+            for arr, out in ((dec, bad), (real, floor)):
+                c = nearest_cell(xs, np.clip(arr[e, k - 1], xs[0], xs[-1]))
+                out[e, j] = (not free[c]) or d[c] > k + slack  # inside a wall, or too far to have got there
+    return {"impossible_k": list(at), "impossible_rate": bad.mean(0).tolist(), "floor": floor.mean(0).tolist()}

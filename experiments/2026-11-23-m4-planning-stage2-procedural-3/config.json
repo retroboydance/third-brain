@@ -1,0 +1,32 @@
+{
+  "variants": "experiments/2026-11-23-m4-variants-stage2-procedural-reflect0.1-centred-4",
+  "models": [
+    "mlp",
+    "invariant-innov"
+  ],
+  "seeds": null,
+  "horizons": [
+    8,
+    16,
+    32
+  ],
+  "replan": [
+    1
+  ],
+  "modes": [
+    "distance"
+  ],
+  "episodes": 128,
+  "chunk": 64,
+  "episode_len": 100,
+  "n_samples": 256,
+  "n_elites": 32,
+  "n_iters": 5,
+  "seed": 1,
+  "goal_mode": "auto",
+  "out_root": "experiments",
+  "distance_heads": "experiments/2026-11-23-distance-heads-stage2-procedural-reflect0.1-layout",
+  "maze_seed": 1,
+  "distance_heads2": null,
+  "resume": null
+}

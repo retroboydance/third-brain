@@ -124,4 +124,5 @@ uv run python scripts/viz/watch_latent_planner.py experiments/<run>  # watch ima
 - Procedural, centred SIGReg: world models keep the agent, but 5/6 encoders drop the layout (layout probe) and distance heads fail (held-out ρ 0.46–0.72). Option `sigreg_on = centred_and_means` added.
 - centred_and_means doesn't keep the layout (SIGReg asks for spread, and the agent's average position supplies it). Held-out planning so far: all learned planners 0.28–0.45 < true dynamics + straight line 0.58–0.74.
 - Layout-conditioned distance head built (`train_distance --layout`; planner reads the layout from the real frame).
-- **Next:** train layout heads on the centred procedural world models; held-out planning.
+- Layout heads: held-out ρ 0.74, greedy 0.44 (plain 0.46–0.72 / 0.17–0.39), identical across encoders; planning unchanged (0.33–0.42 vs oracle 0.58–0.74).
+- **Next (proposed):** longer head training / longer pairs; layout-conditioned world model with more collisions; or fewer layouts first.
