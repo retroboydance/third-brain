@@ -117,4 +117,5 @@ uv run python scripts/viz/watch_latent_planner.py experiments/<run>  # watch ima
 - 5 seeds, collision data: P3 + innovation ahead at every horizon on average (+0.05–0.13, 16/20 pairs), not significant per horizon.
 - Gate/key layout built (one-way gate, locked door, key); asymmetric distance heads; directed ground truth.
 - §12 on gate_key: asymmetric distance fixes the one-way-gate direction (+0.17, 18/18) but loses the other (−0.09); max(d_sym, d_asym) gets both on the lattice (one seed).
-- **Next (proposed):** plan with max(d_sym, d_asym); later path directness, §11 option (b).
+- max(d_sym, d_asym): gate/key planning 0.92–0.93 overall (right → left ≈ 1.00, left → right 0.84–0.87), best in 6/6 pairs.
+- **Next (proposed):** path directness (owner's observation); §11 option (b) joint training vs SIGReg; memory stages (H2).
