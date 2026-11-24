@@ -57,6 +57,7 @@ class Args:
     seq_len: int = 32
     n_pairs: int = 1024
     head_remat: bool = True  # recompute head activations in the backward pass (GPU memory)
+    imag_steps: int = 8  # also train on world-model imagination: K open-loop steps from a random start (0 = off)
     lr: float = 1e-3
     mu_init: float = 10.0
     mu_step: float = 100.0
@@ -69,6 +70,7 @@ class Args:
     horizons: tuple[int, ...] = (16, 32, 64)
     modes: tuple[str, ...] = ("distance",)
     oracle: bool = True
+    check_only: bool = False  # train / load the head, run the head checks, stop (no planning)
     episodes: int = 128
     chunk: int = 8  # episodes computed per batch (memory); the episodes themselves are generated in groups of 64
     group: int = 64  # as scripts/m4_planning.py's chunk: same group size = same episodes as the earlier runs
@@ -163,21 +165,43 @@ def train_head(wm, params, args: Args, log):
     B, T = args.batch_episodes, args.seq_len
     enc = FlatEncoder(wm.encoder)
 
+    adapter = GridAdapter(wm)
+    K = args.imag_steps
+
     @nnx.jit
-    def step(head, opt, enc, mu, key):
-        k_data, k_e, k_t = jax.random.split(key, 3)
-        obs, _, _ = rollout_batch(k_data, params, policy, T, B)  # (B, T+1, 64, 64, 3)
+    def step(head, opt, enc, adapter, mu, key):
+        k_data, k_e, k_t, k_s, k_r = jax.random.split(key, 5)
+        obs, act, _ = rollout_batch(k_data, params, policy, T, B)  # (B, T+1, 64, 64, 3), (B, T, 2)
         z = jax.lax.stop_gradient(enc(obs.astype(jnp.float32) / 255.0))  # (B, T+1, P·D): frozen
         z_t, z_next = z[:, :-1].reshape(B * T, -1), z[:, 1:].reshape(B * T, -1)
         flat = z.reshape(B * (T + 1), -1)
         ep = jax.random.randint(k_e, (args.n_pairs, 1), 0, B)  # pairs within an episode (one maze)
         idx = ep * (T + 1) + jax.random.randint(k_t, (args.n_pairs, 2), 0, T + 1)
+        a_list, b_list = [z_t], [z_next]  # "at most one step apart"
+        pa, pb = [flat[idx[:, 0]]], [flat[idx[:, 1]]]  # "pushed apart"
+        if K > 0:  # static: the world model's own imagination, as the planner will feed it
+            s0 = jax.random.randint(k_s, (B,), 0, T - K + 1)  # (B,) start of each imagined segment
+            zr = jax.vmap(lambda zz, s: jax.lax.dynamic_slice_in_dim(zz, s, K + 1))(z, s0)  # (B, K+1, P·D) real
+            aa = jax.vmap(lambda x, s: jax.lax.dynamic_slice_in_dim(x, s, K))(act, s0)  # (B, K, 2)
+
+            def imag(zc, a):
+                zn = adapter.predictor(zc, a)
+                return zn, zn
+
+            _, zi = jax.lax.scan(imag, zr[:, 0], jnp.swapaxes(aa, 0, 1))  # (K, B, P·D)
+            zi = jax.lax.stop_gradient(jnp.concatenate([zr[:, :1], jnp.swapaxes(zi, 0, 1)], 1))  # (B, K+1, P·D)
+            a_list += [zi[:, :-1].reshape(B * K, -1), zi[:, 1:].reshape(B * K, -1)]  # imagined steps
+            b_list += [zi[:, 1:].reshape(B * K, -1), zr[:, 1:].reshape(B * K, -1)]  # ... and imagined ≈ real
+            r = jax.random.randint(k_r, (B, K + 1), 0, T + 1)  # random real frames of the same episode
+            pa.append(zi.reshape(B * (K + 1), -1))
+            pb.append(z[jnp.arange(B)[:, None], r].reshape(B * (K + 1), -1))
+        e_a, e_b = jnp.concatenate(a_list), jnp.concatenate(b_list)
+        p_a, p_b = jnp.concatenate(pa), jnp.concatenate(pb)
 
         emb = nnx.remat(lambda h, x: h(x)) if args.head_remat else (lambda h, x: h(x))
 
         def lossf(h):
-            return distance_loss_from_embeddings(h.distance, emb(h, z_t), emb(h, z_next), emb(h, flat[idx[:, 0]]),
-                                                 emb(h, flat[idx[:, 1]]), mu)
+            return distance_loss_from_embeddings(h.distance, emb(h, e_a), emb(h, e_b), emb(h, p_a), emb(h, p_b), mu)
 
         (loss, aux), grads = nnx.value_and_grad(lossf, has_aux=True)(head)
         opt.update(head, grads)
@@ -186,7 +210,7 @@ def train_head(wm, params, args: Args, log):
     mu = jnp.asarray(args.mu_init)
     key, t0 = jax.random.key(10_000 + args.head_seed), time.perf_counter()
     for i in range(args.head_steps):
-        loss, aux = step(head, opt, enc, mu, jax.random.fold_in(key, i))
+        loss, aux = step(head, opt, enc, adapter, mu, jax.random.fold_in(key, i))
         mu = jnp.maximum(mu + args.mu_step * (aux["penalty"] - args.tol), 0.0)  # dual ascent
         if i % 100 == 0 or i == args.head_steps - 1:
             row = {"kind": "head", "step": i, "loss": float(loss), "mu": float(mu),
@@ -218,6 +242,30 @@ def check_head(wm, head, params, n_ep: int = 32, per_ep: int = 16) -> dict:
     ok = np.isfinite(steps) & (steps >= 0)
     return {"head_rho_heldout": spearman(d[ok], steps[ok]), "head_pairs": int(ok.sum()),
             "head_d_per_true_step": float(np.median(d[ok & (steps > 0)] / steps[ok & (steps > 0)]))}
+
+
+def check_head_imagined(wm, head, params, n: int = 24, T: int = 32) -> dict:
+    """Does the head read imagined grids as well as real ones? Held-out random-walk episodes; goal =
+    the real last frame; Spearman of d(· → goal) with the true step count, on real grids and on
+    the world model's open-loop imagination of the same trajectory (true actions)."""
+    obs, act, gt = rollout_batch(jax.random.key(99), params, default_policy(params), T, n)
+    enc = nnx.jit(lambda e, x: FlatEncoder(e)(x.astype(jnp.float32) / 255.0))
+    z = np.stack([np.asarray(enc(wm.encoder, obs[i])) for i in range(n)])  # (n, T+1, P·D)
+    ad = GridAdapter(wm)
+    pred = nnx.jit(lambda m, zz, aa: m.predictor(zz, aa))
+    zi = [z[:, 0]]
+    for k in range(T):
+        zi.append(np.asarray(pred(ad, jnp.asarray(zi[-1]), act[:, k])))
+    zi = np.stack(zi, 1)
+    h = nnx.jit(lambda hh, x: hh(x))
+    e_r, e_i = np.asarray(h(head, jnp.asarray(z))), np.asarray(h(head, jnp.asarray(zi)))
+    d_r = np.linalg.norm(e_r - e_r[:, -1:], axis=-1)
+    d_i = np.linalg.norm(e_i - e_r[:, -1:], axis=-1)
+    pos, walls = np.asarray(gt.agent_pos), np.asarray(gt.walls[:, 0])
+    steps = np.stack([m4.true_steps(params, pos[:, t], pos[:, -1], walls=walls) for t in range(T + 1)], 1)
+    m = slice(1, T)
+    return {"head_rho_real_traj": spearman(d_r[:, m].ravel(), steps[:, m].ravel()),
+            "head_rho_imagined_traj": spearman(d_i[:, m].ravel(), steps[:, m].ravel())}
 
 
 # ---------------------------------------------------------------- planning cells
@@ -279,9 +327,12 @@ def main(args: Args) -> pathlib.Path:
         head = GridDistanceHead(P, D, hc["out_dim"], hc["head_width"], hc["head_depth"], rngs=nnx.Rngs(0))
         _, abstract = nnx.split(head)
         nnx.update(head, ocp.StandardCheckpointer().restore((args.head / "head").resolve(), abstract))
-    hrow = check_head(wm, head, p_test)
+    hrow = {**check_head(wm, head, p_test), **check_head_imagined(wm, head, p_test)}
     log({"kind": "head_check", **hrow})
-    print(f"head on held-out mazes: ρ(d, true steps) = {hrow['head_rho_heldout']:.3f}", flush=True)
+    print(f"head on held-out mazes: ρ(d, true steps) = {hrow['head_rho_heldout']:.3f}; along trajectories: real grids "
+          f"{hrow['head_rho_real_traj']:.3f}, imagined grids {hrow['head_rho_imagined_traj']:.3f}", flush=True)
+    if args.check_only:
+        return out
 
     plan_params = dataclasses.replace(p_test, goal_mode=args.goal_mode)
     head.sequential = True
