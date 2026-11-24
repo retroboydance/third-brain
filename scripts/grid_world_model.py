@@ -185,6 +185,12 @@ def collapse_ratios(zi, z, ks) -> dict:
     return out
 
 
+def quiet_nanmean(x) -> float:
+    """nanmean that returns nan (no warning) when every value is missing, e.g. the agent lost in all frames."""
+    x = np.asarray(x, float)
+    return float(np.nanmean(x)) if np.isfinite(x).any() else float("nan")
+
+
 def unpatch(p, g=8, s=8):
     return p.reshape(g, g, s, s, 3).transpose(0, 2, 1, 3, 4).reshape(g * s, g * s, 3)
 
@@ -253,7 +259,7 @@ def evaluate(model: GridWorldModel, a: Args, out: pathlib.Path | None = None, st
     for k in ks:
         res[f"err_k{k}"] = float(err[:, k].mean())
         res[f"err_copy_k{k}"] = float(err_copy[:, k].mean())
-        res[f"pos_err_imagined_k{k}"] = float(np.nanmean(np.linalg.norm(pos_i[:, k] - true_pos[:, k], axis=-1)))
+        res[f"pos_err_imagined_k{k}"] = quiet_nanmean(np.linalg.norm(pos_i[:, k] - true_pos[:, k], axis=-1))
         res[f"agent_lost_k{k}"] = float(np.isnan(pos_i[:, k, 0]).mean())
     res.update(collapse_ratios(zi, z, ks))
     res["pos_err_decoded_real"] = float(np.nanmean(np.linalg.norm(pos_r - true_pos, axis=-1)))
