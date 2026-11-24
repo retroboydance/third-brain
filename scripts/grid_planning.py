@@ -66,6 +66,10 @@ class Args:
     head_width: int = 96
     head_depth: int = 2
     head_seed: int = 0
+    head_arch: str = "transformer"  # or "mlp": an MLP on the flattened grid (much cheaper per step)
+    head_hidden: int = 512  # mlp width
+    cache_episodes: int = 0  # > 0: encode this many training episodes once and sample from them (no rendering per step)
+    check_every: int = 0  # > 0: run the whole-maze head test every this many steps (logged)
     # planning (as scripts/m4_planning.py)
     horizons: tuple[int, ...] = (16, 32, 64)
     modes: tuple[str, ...] = ("distance",)
@@ -122,6 +126,36 @@ class GridDistanceHead(nnx.Module):
         return pair_distance(ea, eb)
 
 
+class GridMLPHead(nnx.Module):
+    """φ: flattened grid (..., P·D) -> (..., out_dim) by an MLP (GELU). Symmetric ℓ2 distance (§11)."""
+
+    asym = False
+    layout_cond = False
+    sequential = False  # cheap enough to embed all H grids at once
+
+    def __init__(self, in_dim: int, out_dim: int = 64, hidden: int = 512, depth: int = 2, *, rngs: nnx.Rngs):
+        dims = (in_dim, *([hidden] * depth), out_dim)
+        self.layers = nnx.List([nnx.Linear(a, b, rngs=rngs) for a, b in zip(dims[:-1], dims[1:])])
+        self.out_dim = out_dim
+
+    def __call__(self, z: jax.Array) -> jax.Array:
+        h = z
+        for i, lin in enumerate(self.layers):
+            h = lin(h)
+            if i < len(self.layers) - 1:
+                h = nnx.gelu(h)
+        return h
+
+    def distance(self, ea: jax.Array, eb: jax.Array) -> jax.Array:
+        return pair_distance(ea, eb)
+
+
+def make_head(arch: str, P: int, D: int, out_dim: int, width: int, depth: int, hidden: int, seed: int = 0):
+    if arch == "mlp":
+        return GridMLPHead(P * D, out_dim, hidden, depth, rngs=nnx.Rngs(seed))
+    return GridDistanceHead(P, D, out_dim, width, depth, rngs=nnx.Rngs(seed))
+
+
 class FlatEncoder(nnx.Module):
     def __init__(self, enc):
         self.enc = enc
@@ -156,9 +190,23 @@ def load_wm(run: pathlib.Path):
 
 # ---------------------------------------------------------------- head
 
-def train_head(wm, params, args: Args, log):
+def encode_cache(wm, params, args: Args):
+    """Encode args.cache_episodes training episodes of seq_len steps once: z (E, T+1, P·D), actions (E, T, 2)."""
+    policy = default_policy(params)
+    enc = nnx.jit(lambda e, x: FlatEncoder(e)(x.astype(jnp.float32) / 255.0))
+    zs, acts = [], []
+    for i in range(0, args.cache_episodes, 8):
+        obs, act, _ = rollout_batch(jax.random.key(20_000 + i), params, policy, args.seq_len, 8)
+        zs.append(jnp.stack([enc(wm.encoder, obs[j]) for j in range(obs.shape[0])]))
+        acts.append(act)
+    print(f"cached {args.cache_episodes} episodes × {args.seq_len + 1} frames", flush=True)
+    return jnp.concatenate(zs)[: args.cache_episodes], jnp.concatenate(acts)[: args.cache_episodes]
+
+
+def train_head(wm, params, args: Args, log, p_check=None):
     P, D = wm.encoder.n_patches, wm.encoder.latent_dim
-    head = GridDistanceHead(P, D, args.out_dim, args.head_width, args.head_depth, rngs=nnx.Rngs(args.head_seed))
+    head = make_head(args.head_arch, P, D, args.out_dim, args.head_width, args.head_depth, args.head_hidden, args.head_seed)
+    cache = encode_cache(wm, params, args) if args.cache_episodes > 0 else (jnp.zeros((1, 1, 1)), jnp.zeros((1, 1, 2)))
     sched = optax.warmup_cosine_decay_schedule(0.0, args.lr, max(args.head_steps // 20, 1), args.head_steps, args.lr / 100)
     opt = nnx.Optimizer(head, optax.adam(sched), wrt=nnx.Param)
     policy = default_policy(params)
@@ -169,10 +217,14 @@ def train_head(wm, params, args: Args, log):
     K = args.imag_steps
 
     @nnx.jit
-    def step(head, opt, enc, adapter, mu, key):
+    def step(head, opt, enc, adapter, mu, key, cache_z, cache_a):
         k_data, k_e, k_t, k_s, k_r = jax.random.split(key, 5)
-        obs, act, _ = rollout_batch(k_data, params, policy, T, B)  # (B, T+1, 64, 64, 3), (B, T, 2)
-        z = jax.lax.stop_gradient(enc(obs.astype(jnp.float32) / 255.0))  # (B, T+1, P·D): frozen
+        if args.cache_episodes > 0:  # static
+            pick = jax.random.randint(k_data, (B,), 0, cache_z.shape[0])
+            z, act = cache_z[pick], cache_a[pick]  # (B, T+1, P·D), (B, T, 2)
+        else:
+            obs, act, _ = rollout_batch(k_data, params, policy, T, B)  # (B, T+1, 64, 64, 3), (B, T, 2)
+            z = jax.lax.stop_gradient(enc(obs.astype(jnp.float32) / 255.0))  # (B, T+1, P·D): frozen
         z_t, z_next = z[:, :-1].reshape(B * T, -1), z[:, 1:].reshape(B * T, -1)
         flat = z.reshape(B * (T + 1), -1)
         ep = jax.random.randint(k_e, (args.n_pairs, 1), 0, B)  # pairs within an episode (one maze)
@@ -210,7 +262,7 @@ def train_head(wm, params, args: Args, log):
     mu = jnp.asarray(args.mu_init)
     key, t0 = jax.random.key(10_000 + args.head_seed), time.perf_counter()
     for i in range(args.head_steps):
-        loss, aux = step(head, opt, enc, adapter, mu, jax.random.fold_in(key, i))
+        loss, aux = step(head, opt, enc, adapter, mu, jax.random.fold_in(key, i), *cache)
         mu = jnp.maximum(mu + args.mu_step * (aux["penalty"] - args.tol), 0.0)  # dual ascent
         if i % 100 == 0 or i == args.head_steps - 1:
             row = {"kind": "head", "step": i, "loss": float(loss), "mu": float(mu),
@@ -218,6 +270,11 @@ def train_head(wm, params, args: Args, log):
             log(row)
             print(f"head step {i}: pair d {row['pair_d']:.1f}, edge q99 {row['edge_q99']:.2f}, μ {row['mu']:.1f} "
                   f"({row['seconds']:.0f}s)", flush=True)
+        if args.check_every and p_check is not None and (i + 1) % args.check_every == 0:
+            c = check_head_maze(wm, head, p_check)
+            log({"kind": "head_maze_check", "step": i + 1, **c})
+            print(f"  whole maze at step {i + 1}: ρ {c['head_rho_whole_maze']:.3f}, greedy {c['greedy_head']:.2f} "
+                  f"(straight line {c['greedy_straight_line']:.2f})", flush=True)
     return head
 
 
@@ -359,13 +416,14 @@ def main(args: Args) -> pathlib.Path:
     p_test = stage2(layout="procedural", maze_layouts=wa.maze_layouts, maze_seed=args.maze_seed)
     P, D = wm.encoder.n_patches, wm.encoder.latent_dim
     if args.head is None:
-        head = train_head(wm, p_train, args, log)
+        head = train_head(wm, p_train, args, log, p_check=p_test)
         ckpt = ocp.StandardCheckpointer()
         ckpt.save((out / "head").resolve(), nnx.state(head))
         ckpt.wait_until_finished()
     else:
         hc = json.loads((args.head / "config.json").read_text())
-        head = GridDistanceHead(P, D, hc["out_dim"], hc["head_width"], hc["head_depth"], rngs=nnx.Rngs(0))
+        head = make_head(hc.get("head_arch", "transformer"), P, D, hc["out_dim"], hc["head_width"], hc["head_depth"],
+                         hc.get("head_hidden", 512))
         _, abstract = nnx.split(head)
         nnx.update(head, ocp.StandardCheckpointer().restore((args.head / "head").resolve(), abstract))
     hrow = {**check_head(wm, head, p_test), **check_head_imagined(wm, head, p_test), **check_head_maze(wm, head, p_test)}
@@ -378,7 +436,7 @@ def main(args: Args) -> pathlib.Path:
         return out
 
     plan_params = dataclasses.replace(p_test, goal_mode=args.goal_mode)
-    head.sequential = True
+    head.sequential = isinstance(head, GridDistanceHead)
     adapter = GridAdapter(wm)
     rows = []
     for H in args.horizons:
