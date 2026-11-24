@@ -74,6 +74,7 @@ class Args:
     dyn_depth: int = 4
     heads: int = 4
     encoder_radius: int = 0
+    dynamics: str = "free"  # "free" (P0-style: z + Δ) or "vp" (grid-P3: variance-preserving, selective forgetting; §14)
     reflect_prob: float = 0.1
     maze_layouts: int = 512
     seed: int = 0
@@ -87,12 +88,12 @@ class Args:
     eval_only: pathlib.Path | None = None
 
 
-MODEL_KEYS = ("latent_dim", "patch", "width", "enc_depth", "dyn_depth", "heads", "encoder_radius")
+MODEL_KEYS = ("latent_dim", "patch", "width", "enc_depth", "dyn_depth", "heads", "encoder_radius", "dynamics")
 
 
 def make_model(a: Args, seed: int = 0) -> GridWorldModel:
     return GridWorldModel(a.latent_dim, a.patch, a.width, a.enc_depth, a.dyn_depth, a.heads,
-                          encoder_radius=a.encoder_radius, rngs=nnx.Rngs(seed))
+                          encoder_radius=a.encoder_radius, dynamics=a.dynamics, rngs=nnx.Rngs(seed))
 
 
 def maze_params(a: Args, maze_seed: int):
@@ -160,6 +161,30 @@ class Decoder:
         return np.where((cnt > 3)[:, None], pos, np.nan)
 
 
+def collapse_ratios(zi, z, ks) -> dict:
+    """LeHami-style collapse measures (Yalovetzky et al. 2026), imagined / real, on the motion part
+    m_k = z_k − z_0 (walls cancel; what is left is what the agent changed). 1 = keeps the true geometry,
+    < 1 contracts, > 1 drifts apart. zi, z (n, T+1, P, D)."""
+    out = {}
+    n = z.shape[0]
+    for k in ks:
+        mi = (zi[:, k] - zi[:, 0]).reshape(n, -1)  # (n, P·D)
+        mr = (z[:, k] - z[:, 0]).reshape(n, -1)
+        j = (np.arange(n) + 1) % n  # pairs of episodes
+        di, dr = np.linalg.norm(mi - mi[j], axis=-1), np.linalg.norm(mr - mr[j], axis=-1)
+        out[f"collapse_distance_k{k}"] = float(np.median(di / np.maximum(dr, 1e-6)))
+        out[f"collapse_spread_k{k}"] = float(mi.var(0).sum() / max(mr.var(0).sum(), 1e-12))
+
+        def eff_rank(x):
+            sv = np.linalg.svd(x - x.mean(0), compute_uv=False) ** 2
+            return float(sv.sum() ** 2 / max((sv ** 2).sum(), 1e-12))
+
+        out[f"collapse_rank_k{k}"] = eff_rank(mi) / max(eff_rank(mr), 1e-12)
+        out[f"collapse_motion_norm_k{k}"] = float(np.linalg.norm(mi, axis=-1).mean() / max(np.linalg.norm(mr, axis=-1).mean(), 1e-12))
+        out[f"patch_norm_ratio_k{k}"] = float(np.linalg.norm(zi[:, k], axis=-1).mean() / np.linalg.norm(z[:, k], axis=-1).mean())
+    return out
+
+
 def unpatch(p, g=8, s=8):
     return p.reshape(g, g, s, s, 3).transpose(0, 2, 1, 3, 4).reshape(g * s, g * s, 3)
 
@@ -223,13 +248,14 @@ def evaluate(model: GridWorldModel, a: Args, out: pathlib.Path | None = None, st
     ci, vi = crossings(pos_i)
     cb, _ = crossings(pos_b)
     ct, _ = crossings(true_pos)
-    ks = [k for k in (1, 2, 4, 8, 16, 32) if k <= T]
+    ks = [k for k in (1, 2, 4, 8, 16, 32, 64, 96) if k <= T]
     res = {"step": step}
     for k in ks:
         res[f"err_k{k}"] = float(err[:, k].mean())
         res[f"err_copy_k{k}"] = float(err_copy[:, k].mean())
         res[f"pos_err_imagined_k{k}"] = float(np.nanmean(np.linalg.norm(pos_i[:, k] - true_pos[:, k], axis=-1)))
         res[f"agent_lost_k{k}"] = float(np.isnan(pos_i[:, k, 0]).mean())
+    res.update(collapse_ratios(zi, z, ks))
     res["pos_err_decoded_real"] = float(np.nanmean(np.linalg.norm(pos_r - true_pos, axis=-1)))
     res["agent_lost_real"] = float(np.isnan(pos_r[..., 0]).mean())
     res["cross_rate_imagined"] = float(ci.sum() / max(vi.sum(), 1))
@@ -345,7 +371,8 @@ def make_train_step(a: Args, params, policy):
 
 def train(a: Args) -> pathlib.Path:
     loc = "global" if a.encoder_radius < 0 else f"local{a.encoder_radius}"
-    base = f"{datetime.date.today():%Y-%m-%d}-grid-wm-{loc}-{a.sigreg_on}-K{a.horizon}-s{a.seed}"
+    dyn = "" if a.dynamics == "free" else f"-{a.dynamics}"
+    base = f"{datetime.date.today():%Y-%m-%d}-grid-wm-{loc}{dyn}-{a.sigreg_on}-K{a.horizon}-s{a.seed}"
     out, i = a.out_root / base, 2
     while out.exists():
         out, i = a.out_root / f"{base}-{i}", i + 1

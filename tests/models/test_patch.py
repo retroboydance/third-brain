@@ -130,3 +130,35 @@ def test_segments_cross():
     p = np.array([[[0.4, 0.5], [0.4, 0.9], [0.4, 0.5]]])
     q = np.array([[[0.6, 0.5], [0.6, 0.9], [0.45, 0.5]]])
     np.testing.assert_array_equal(segments_cross(p, q, walls), [[True, False, False]])
+
+
+def test_grid_vp_dynamics_properties():
+    from third_brain.models.patch import GridVPDynamics, GridWorldModel
+    d = GridVPDynamics(latent_dim=8, n_patches=64, width=32, depth=1, heads=2, beta_init=0.05, rngs=nnx.Rngs(0))
+    z = jax.random.normal(jax.random.key(0), (5, 64, 8))
+    a = jax.random.uniform(jax.random.key(1), (5, 2), minval=-1, maxval=1)
+    beta, eps_hat, lv = d.gates(z, a)
+    np.testing.assert_allclose(np.linalg.norm(np.asarray(eps_hat), axis=-1), np.sqrt(8), rtol=1e-4)  # full-size innovation
+    assert np.allclose(np.asarray(beta), 0.05, atol=1e-6)  # β starts at beta_init everywhere
+    mu, _ = d(z, a)
+    assert mu.shape == (5, 64, 8)
+    # with β = 0.05, μ ≈ mostly the old latent: ‖μ − z‖ small relative to ‖z‖
+    assert float(jnp.linalg.norm(mu - z) / jnp.linalg.norm(z)) < 0.5
+    m = GridWorldModel(latent_dim=8, width=32, enc_depth=1, dyn_depth=1, heads=2, dynamics="vp", rngs=nnx.Rngs(0))
+    x = jax.random.uniform(jax.random.key(2), (2, 3, 64, 64, 3))
+    mu2, lv2 = m.dynamics(m.encoder(x), jax.random.uniform(jax.random.key(3), (2, 3, 2)))
+    assert mu2.shape == (2, 3, 64, 8) and np.all(np.isfinite(np.asarray(mu2)))
+
+
+def test_collapse_ratios_identity_and_shrink():
+    import pathlib
+    import sys
+    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "scripts"))
+    from grid_world_model import collapse_ratios
+    z = np.random.default_rng(0).standard_normal((16, 9, 4, 3))
+    r = collapse_ratios(z, z, [4, 8])
+    assert all(abs(v - 1) < 1e-9 for v in r.values())
+    zi = z[:, :1] + 0.5 * (z - z[:, :1])  # imagined motion at half size
+    r = collapse_ratios(zi, z, [8])
+    assert abs(r["collapse_distance_k8"] - 0.5) < 1e-9 and abs(r["collapse_spread_k8"] - 0.25) < 1e-9
+    assert abs(r["collapse_rank_k8"] - 1) < 1e-9  # scaling doesn't change the effective rank

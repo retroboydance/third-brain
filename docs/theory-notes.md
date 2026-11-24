@@ -347,3 +347,23 @@ This is plausibly the same failure as the whole-frame encoder's (the agent suppl
 | episodes with any crossing (32 steps) | 3% (2/64) | 14% (9/64) | 0 |
 
 Agent position error at k = 1 / 8 / 16 / 32: 0.017 / 0.031 / 0.056 / 0.090 (decoder floor 0.014; "nothing moves" 0.029 / 0.119 / 0.168 / 0.220). Walls survive 32 imagined steps (0.955 right vs 0.967 decoding real latents). The first model in the project whose imagination respects walls in mazes it has not seen. Indicative, not conclusive: 64 episodes, one seed, few wall contacts.
+
+## §14 Grid-P3: a variance-preserving, selectively forgetting transition on the patch grid [design; contraction of P0 measured; P3's effect conjecture]
+
+*Why.* The grid world model (§13 step 2) respects walls, but its transition is free: μ = z + Δ, trained by MSE. The MSE optimum is the conditional mean, and averaging shrinks. By the law of total variance, for the next latent z′ given the current one,
+
+  E‖E[z′ | z]‖² = E‖z′‖² − E tr Var(z′ | z),
+
+so the predicted latent is smaller than a real one by exactly the uncertainty it averages over (LeHami, Yalovetzky et al. 2026, makes the same argument for volume). **Measured on grid-P0** (held-out mazes, motion part m_k = z_k − z_0, imagined ÷ real): distance between rollouts 0.64 / 0.83 / 0.89 / 0.89 / 0.97 at k = 1 / 4 / 8 / 16 / 32; spread 0.39 / 0.67 / 0.76 / 0.77 / 0.92; size of the motion 0.67 / 0.83 / 0.90 / 0.89 / 1.01. The imagined agent moves about two thirds as far as the real one in the first step, and 10–20% too little out to 16 steps. That is the "smeared agent".
+
+*Design.* Per patch p:
+
+  z′_p = √(1 − β_p) z_p + √β_p ε̂_p,  ε̂_p = √D · g_p / ‖g_p‖,  β_p = sigmoid(·) ∈ (0, 1),
+
+with g_p and β_p from the same transformer as P0 (whole grid + action). β_p is selective forgetting: near 0 for a wall patch that doesn't change, large where the agent arrives or leaves. The innovation always has the typical length of a N(0, I_D) sample.
+
+*Norm bookkeeping, step by step.* ‖z′‖² = (1 − β)‖z‖² + β‖ε̂‖² + 2√(β(1 − β))⟨z, ε̂⟩ = (1 − β)‖z‖² + βD + 2√(β(1 − β))⟨z, ε̂⟩. If ‖z‖² = D and ε̂ ⊥ z, then ‖z′‖² = D exactly. With z ~ N(0, I) and ε̂ independent of z with a uniform direction, this is §4's variance-preserving update, which keeps N(0, I) exactly. P0 has no such constraint: it can output a short vector (an average) whenever it is unsure. Grid-P3 can still blend directions (β ≈ ½ mixes the old and new latents), but it cannot shrink them.
+
+*Not guaranteed.* ε̂ depends on the grid, and β depends on the state, so per-step invariance is not exact (§5: state-dependent β gives variance 1 − Cov(β, ‖z‖²/D)). This is a structural bias towards keeping the distribution, measured rather than proved. It is the grid form of P3: VP mixing, selective β, with no rotation, since the motion is carried by replacing patches, not by turning one vector. The VP step is also the partial momentum refresh of generalised HMC (Horowitz 1991), and it is the N(0, I)-invariance that LeHami's Remark 4 notes symplectic steps lack.
+
+*What would falsify it.* Grid-P3's collapse ratios no closer to 1 than P0's, or worse position error, wall crossings or planning, across seeds.

@@ -169,10 +169,66 @@ class GridDynamics(nnx.Module):
         return mu + jnp.sqrt(temperature) * jnp.exp(0.5 * lv) * jax.random.normal(key, mu.shape)
 
 
+class GridVPDynamics(nnx.Module):
+    """Grid-P3 (theory-notes §14): a variance-preserving, selectively forgetting transition per patch.
+
+        z'_p = √(1 − β_p) z_p + √β_p ε̂_p,   ε̂_p = √D · g_p / ‖g_p‖,   β_p = sigmoid(·) ∈ (0, 1)
+
+    g_p and β_p come from the same transformer as GridDynamics (whole grid + action), so the agent's
+    patch can see the walls around it. β_p is how much of patch p is replaced this step (selective
+    forgetting: ≈ 0 for a wall patch that doesn't change, large where the agent arrives or leaves);
+    the innovation ε̂_p has the norm a N(0, I_D) sample typically has (√D), so a step mixes the old
+    latent with a full-size new one instead of moving towards a small "average". If z_p ~ N(0, I)
+    and ε̂_p were independent of it with a uniform direction, z'_p would have E‖z'_p‖² = D exactly
+    (§4); here ε̂ depends on the grid, so this is a design bias, not a guarantee (§14 measures it).
+    log σ² as in GridDynamics (temperature)."""
+
+    def __init__(self, latent_dim: int = 32, n_patches: int = 64, action_dim: int = 2, width: int = 128,
+                 depth: int = 4, heads: int = 4, beta_init: float = 0.05, *, rngs: nnx.Rngs):
+        self.D = latent_dim
+        self.inp = nnx.Linear(latent_dim, width, rngs=rngs)
+        self.act = nnx.Linear(action_dim, width, rngs=rngs)
+        self.pos = nnx.Param(0.02 * jax.random.normal(rngs.params(), (n_patches, width)))  # (P, W)
+        self.blocks = nnx.List([Block(width, heads, rngs=rngs) for _ in range(depth)])
+        self.ln = nnx.LayerNorm(width, rngs=rngs)
+        self.innov = nnx.Linear(width, latent_dim, rngs=rngs)
+        self.beta = nnx.Linear(width, 1, kernel_init=nnx.initializers.zeros,
+                               bias_init=nnx.initializers.constant(float(np.log(beta_init / (1 - beta_init)))), rngs=rngs)
+        self.logvar = nnx.Linear(width, latent_dim, kernel_init=nnx.initializers.zeros, rngs=rngs)
+
+    def gates(self, z: jax.Array, a: jax.Array):
+        """β (N, P, 1), ε̂ (N, P, D), log σ² (N, P, D) for z (N, P, D), a (N, A)."""
+        h = self.inp(z) + self.pos[...] + self.act(a)[:, None, :]  # (N, P, W)
+        for blk in self.blocks:
+            h = blk(h)
+        h = self.ln(h)
+        g = self.innov(h)  # (N, P, D)
+        eps_hat = jnp.sqrt(self.D) * g / jnp.sqrt(jnp.sum(g ** 2, -1, keepdims=True) + 1e-6)
+        return jax.nn.sigmoid(self.beta(h)), eps_hat, jnp.clip(self.logvar(h), -8.0, 4.0)
+
+    def __call__(self, z: jax.Array, a: jax.Array) -> tuple[jax.Array, jax.Array]:
+        lead = z.shape[:-2]
+        zf = z.reshape(-1, *z.shape[-2:])  # (N, P, D)
+        beta, eps_hat, lv = self.gates(zf, a.reshape(-1, a.shape[-1]))
+        mu = jnp.sqrt(1 - beta) * zf + jnp.sqrt(beta) * eps_hat
+        return mu.reshape(*lead, *zf.shape[1:]), lv.reshape(*lead, *zf.shape[1:])
+
+    def sample(self, key: jax.Array, z: jax.Array, a: jax.Array, temperature: float = 0.0) -> jax.Array:
+        mu, lv = self(z, a)
+        return mu + jnp.sqrt(temperature) * jnp.exp(0.5 * lv) * jax.random.normal(key, mu.shape)
+
+
 class GridWorldModel(nnx.Module):
-    """Local patch encoder (radius 0 by default) + grid dynamics; one checkpoint."""
+    """Local patch encoder (radius 0 by default) + grid dynamics; one checkpoint.
+    dynamics = "free" (P0-style: z + Δ) or "vp" (grid-P3, §14)."""
 
     def __init__(self, latent_dim: int = 32, patch: int = 8, width: int = 128, enc_depth: int = 4, dyn_depth: int = 4,
-                 heads: int = 4, image_size: int = 64, encoder_radius: int = 0, *, rngs: nnx.Rngs):
+                 heads: int = 4, image_size: int = 64, encoder_radius: int = 0, dynamics: str = "free", *,
+                 rngs: nnx.Rngs):
         self.encoder = PatchEncoder(latent_dim, patch, width, enc_depth, heads, image_size, encoder_radius, rngs=rngs)
-        self.dynamics = GridDynamics(latent_dim, self.encoder.n_patches, 2, width, dyn_depth, heads, rngs=rngs)
+        if dynamics == "vp":
+            self.dynamics = GridVPDynamics(latent_dim, self.encoder.n_patches, 2, width, dyn_depth, heads, rngs=rngs)
+        elif dynamics == "free":
+            self.dynamics = GridDynamics(latent_dim, self.encoder.n_patches, 2, width, dyn_depth, heads, rngs=rngs)
+        else:
+            raise ValueError(f"dynamics must be 'free' or 'vp', got {dynamics!r}")
