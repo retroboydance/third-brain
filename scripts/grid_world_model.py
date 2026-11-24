@@ -235,6 +235,10 @@ def evaluate(model: GridWorldModel, a: Args, out: pathlib.Path | None = None, st
     res["cross_rate_imagined"] = float(ci.sum() / max(vi.sum(), 1))
     res["cross_rate_wall_blind"] = float(cb.mean())
     res["cross_rate_true"] = float(ct.mean())
+    res["episodes_crossing_imagined"] = float(ci.any(1).mean())
+    res["episodes_crossing_wall_blind"] = float(cb.any(1).mean())
+    for k in ks:
+        res[f"displacement_k{k}"] = float(np.linalg.norm(true_pos[:, k] - true_pos[:, 0], axis=-1).mean())  # "nothing moves" position error
     res["walls_right_real"] = float((w_r.reshape(n, T + 1, -1) == w_true).mean())
     res[f"walls_right_imagined_k{T}"] = float((w_i.reshape(n, T + 1, -1)[:, T] == w_true[:, T]).mean())
     res["wall_majority"] = float(1 - w_true.mean())

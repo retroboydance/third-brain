@@ -130,4 +130,5 @@ uv run python scripts/viz/watch_latent_planner.py experiments/<run>  # watch ima
 - Local encoder (radius 0): walls kept (1-NN 0.99); masked predictor learns only the position prior. GIF: `experiments/2026-11-23-demo-masked`.
 - Hierarchical JEPA (H-JEPA, Zhang et al. 2026: SIGReg per level, AntMaze 18% -> 73%) noted as a later option; not started (owner: keep in mind).
 - Step 2 built: `scripts/grid_world_model.py` (local patch encoder + grid dynamics; wall-crossing test of decoded imagination on held-out mazes vs a wall-blind replay).
-- **Next:** run step 2; then planning on held-out mazes with the grid model.
+- Step 2 result: grid world model's imagination respects held-out walls (3% vs 14% wall-blind episodes cross in 32 steps; pos err 0.09 vs 0.22 at k = 32). Trains with remat (2.5 GiB).
+- **Next (proposed):** planning on held-out mazes with the grid model (needs a cost: distance head on grid latents); seeds.

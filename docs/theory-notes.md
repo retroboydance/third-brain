@@ -338,3 +338,12 @@ This is plausibly the same failure as the whole-frame encoder's (the agent suppl
 1. **Locality fixed the "keep" problem.** Each latent now distinguishes its patch's wall configurations almost perfectly, as §13's argument predicted: with no global variable to scramble, per-position SIGReg can only get its spread from the patch's content. (A linear probe shared across positions still reads 0.76: SIGReg scatters the few configurations per position, so they are separable but not by one hyperplane for all positions. Use nonlinear or per-position readouts on these latents.)
 2. **The predictor uses the visible maze not at all.** Its predictions carry exactly the position prior, independent of how much is hidden. Two likely reasons, both measured only indirectly: (a) in spanning-tree mazes a hidden segment is nearly independent of the visible ones (the visible-neighbour score is weak, AUC ≈ 0.57), so there is little to learn beyond the prior and the continuation of half-visible segments; (b) MSE onto scattered atoms is a poor classifier: when unsure, it predicts their mean, which sits near the commonest atom.
 3. **For the world model, (1) is what matters.** In a fully observed maze the walls are in the current frame; the dynamics need to *read* them from the latents, not imagine them. Inpainting maze structure becomes relevant only with partial observability (the egocentric idea, H2).
+
+**Step 2 (2026-11-24): a world model on the local grid respects held-out walls.** `experiments/2026-11-23-grid-wm-local0-per_position-K4-s0-2`; 20k steps; 64 held-out episodes, imagination open loop from frame 0 with the true actions, decoded by nearest training-maze patch:
+
+| | imagined | wall-blind replay | real |
+|---|---|---|---|
+| steps crossing a wall | 0.15% | 1.03% | 0 |
+| episodes with any crossing (32 steps) | 3% (2/64) | 14% (9/64) | 0 |
+
+Agent position error at k = 1 / 8 / 16 / 32: 0.017 / 0.031 / 0.056 / 0.090 (decoder floor 0.014; "nothing moves" 0.029 / 0.119 / 0.168 / 0.220). Walls survive 32 imagined steps (0.955 right vs 0.967 decoding real latents). The first model in the project whose imagination respects walls in mazes it has not seen. Indicative, not conclusive: 64 episodes, one seed, few wall contacts.
