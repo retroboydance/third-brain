@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import types
 import pathlib
 import sys
 
@@ -57,6 +58,11 @@ class Args:
     max_steps: int = 100
     only: tuple[str, ...] = ()  # e.g. "grid-P0:3": run just these episodes (cached), draw later
     fps: int = 8
+    horizons: tuple[int, ...] | None = None  # one planning horizon per entry (default: --horizon for all)
+    new_tasks: int = 0  # > 0: draw this many fresh held-out tasks (route length in [min_steps, max_steps_route]) instead of --tasks
+    min_steps: int = 16
+    max_steps_route: int = 32
+    longest: bool = False  # draw each entry's successful episode with the longest shortest-route (one big panel each)
 
 
 def load_head(folder: pathlib.Path, P: int, D: int):
@@ -69,7 +75,7 @@ def load_head(folder: pathlib.Path, P: int, D: int):
     return head
 
 
-def run_episode(args: Args, run: pathlib.Path, head_dir: pathlib.Path, task: dict) -> dict:
+def build(args: Args, run: pathlib.Path, head_dir: pathlib.Path, horizon: int) -> dict:
     wm, wa = gp.load_wm(run)
     P, D = wm.encoder.n_patches, wm.encoder.latent_dim
     head = load_head(head_dir, P, D)
@@ -83,10 +89,15 @@ def run_episode(args: Args, run: pathlib.Path, head_dir: pathlib.Path, task: dic
     pxb = np.asarray(patchify(jnp.asarray(f, jnp.float32) / 255, wa.patch))
     wb, _ = gw.mp.labels(gw.wall_free_state(jnp.asarray(gb.walls).reshape(-1, *gb.walls.shape[2:])), p_tr, wa.patch)
     dec = gw.Decoder(zb, pxb, wb, p_tr.agent_colour, wa.patch)
-
-    cem = CEMConfig(horizon=args.horizon, n_samples=args.n_samples, n_elites=args.n_elites, n_iters=args.n_iters)
+    cem = CEMConfig(horizon=horizon, n_samples=args.n_samples, n_elites=args.n_elites, n_iters=args.n_iters)
     suite = PlanningSuite(gp.GridAdapter(wm), params, cem, episode_len=args.max_steps, replan_every=args.replan_every,
                           distance_head=head)
+    return {"suite": suite, "dec": dec, "params": params, "P": P, "D": D, "cem": cem, "H": horizon,
+            "roll": jax.jit(suite.model_rollout)}
+
+
+def run_episode(args: Args, ctx: dict, task: dict) -> dict:
+    suite, dec, params, P, D, cem, H, roll = (ctx[k] for k in ("suite", "dec", "params", "P", "D", "cem", "H", "roll"))
     state = suite.state
     env_state, _ = reset(jax.random.key(int(task["key"])), params)
     env_state = env_state.replace(walls=jnp.asarray(task["walls"]), agent_pos=jnp.asarray(task["start"], jnp.float32),
@@ -94,15 +105,14 @@ def run_episode(args: Args, run: pathlib.Path, head_dir: pathlib.Path, task: dic
     z_goal = suite.encode(state, goal_observation(env_state, params))
     z = suite.encode(state, render(env_state, params))
     s = suite.filter(state, suite.init_belief(state), z, jnp.zeros(2))
-    plan = jnp.zeros((args.horizon, 2))
-    roll = jax.jit(suite.model_rollout)
+    plan = jnp.zeros((H, 2))
     key = jax.random.key(0)
     path, plans, reached, t = [np.asarray(env_state.agent_pos)], [], False, 0
     while t < args.max_steps and not reached:
         key, k_plan, k_step = jax.random.split(key, 3)
         rf, cf, m, start, goal = suite.plan_inputs("distance", state, None, env_state, s, z, z_goal, suite.head_state)
         actions, _ = cem_plan(k_plan, cem, rf, cf, m, start, goal, plan)
-        grids = np.asarray(roll(state, start, actions)).reshape(args.horizon, P, D)
+        grids = np.asarray(roll(state, start, actions)).reshape(H, P, D)
         route = dec.agent(dec.decode(grids)[0])  # (H, 2), nan where the agent isn't found
         for j in range(args.replan_every):
             plans.append(route[j:])
@@ -114,16 +124,24 @@ def run_episode(args: Args, run: pathlib.Path, head_dir: pathlib.Path, task: dic
                 reached = bool(info["success"])
                 break
         plan = jnp.concatenate([actions[args.replan_every:], jnp.zeros_like(actions[: args.replan_every])])
-    H = args.horizon
     plans = np.stack([np.concatenate([p, np.full((H - len(p), 2), np.nan)]) for p in plans])  # (steps, H, 2)
     return {"path": np.array(path), "plans": plans, "reached": reached, "steps": len(path) - 1}
 
 
 def main(args: Args) -> None:
-    tasks = list(np.load(args.tasks, allow_pickle=True)["tasks"])
     (args.out / "episodes").mkdir(parents=True, exist_ok=True)
+    tf = args.out / "tasks.npz"
+    if args.new_tasks and not tf.exists():
+        from demo_procedural import pick_tasks  # noqa: PLC0415
+        sel = types.SimpleNamespace(n_mazes=args.new_tasks, min_steps=args.min_steps, max_steps_route=args.max_steps_route)
+        tasks = pick_tasks(gw.mp.stage2(layout="procedural", maze_seed=1), sel)
+        np.savez(tf, tasks=np.array(tasks, dtype=object))
+    else:
+        tasks = list(np.load(tf if tf.exists() else args.tasks, allow_pickle=True)["tasks"])
+    horizons = args.horizons or (args.horizon,) * len(args.names)
     eps = {}
-    for name, run, head in zip(args.names, args.runs, args.heads):
+    for name, run, head, H in zip(args.names, args.runs, args.heads, horizons):
+        ctx = None
         for i, task in enumerate(tasks):
             tag, cache = f"{name}:{i}", args.out / "episodes" / f"{name}-{i}.npz"
             if args.only and tag not in args.only:
@@ -132,13 +150,16 @@ def main(args: Args) -> None:
                 f = np.load(cache)
                 ep = {"path": f["path"], "plans": f["plans"], "reached": bool(f["reached"]), "steps": int(f["steps"])}
             else:
-                ep = run_episode(args, run, head, task)
+                ctx = ctx or build(args, run, head, H)
+                ep = run_episode(args, ctx, task)
                 np.savez_compressed(cache, **{k: np.asarray(v) for k, v in ep.items()})
             eps[(name, i)] = ep
             print(f"{name}, maze {i + 1} (shortest {task['steps']}): {'reached' if ep['reached'] else 'not reached'} "
                   f"in {ep['steps']} steps", flush=True)
     if args.only:
         return
+    if args.longest:
+        return draw_longest(args, tasks, eps)
     panels = []
     for nm in args.names:
         ok = [i for i in range(len(tasks)) if eps[(nm, i)]["reached"]]
@@ -174,6 +195,53 @@ def main(args: Args) -> None:
         f"every {args.replan_every} steps, {args.max_steps} steps max. The GIF shows each model's first success and first "
         "failure in maze order.\n\n| model | " + " | ".join(f"maze {i + 1} ({t['steps']})" for i, t in enumerate(tasks))
         + " |\n|---|" + "---|" * len(tasks) + "\n" + rows + "\n\n`mazes.gif`, `final.png`.\n")
+    print(f"-> {args.out}")
+
+
+def draw_longest(args: Args, tasks, eps) -> None:
+    """One big panel per entry: its successful episode with the longest shortest-route; the same maze for all
+    entries when one maze was solved by all of them (the longest such)."""
+    names = args.names
+    won = {nm: [i for i in range(len(tasks)) if (nm, i) in eps and eps[(nm, i)]["reached"]] for nm in names}
+    common = set.intersection(*(set(v) for v in won.values())) if all(won.values()) else set()
+    if common:
+        pick = {nm: max(common, key=lambda i: tasks[i]["steps"]) for nm in names}
+    else:
+        pick = {nm: (max(v, key=lambda i: tasks[i]["steps"]) if v else None) for nm, v in won.items()}
+    used = [eps[(nm, i)] for nm, i in pick.items() if i is not None]
+    if not used:
+        print("no successes to draw")
+        return
+    T = max(e["steps"] for e in used) + 3 * args.fps
+    fig, axes = plt.subplots(1, len(names), figsize=(4.6 * len(names), 5.2), dpi=100, squeeze=False)
+    fig.text(0.5, 0.015, "★ goal · blue: path so far · red dashes: the route it imagines right now · a maze it has never "
+             "seen", ha="center", fontsize=9, color="#444")
+
+    def frame(t):
+        for c, nm in enumerate(names):
+            ax, i = axes[0, c], pick[nm]
+            if i is None:
+                ax.cla(), ax.axis("off")
+                ax.set_title(f"{nm}: no success", fontsize=10)
+                continue
+            draw(ax, tasks[i], eps[(nm, i)], t, f"{nm}\nshortest possible route: {tasks[i]['steps']} steps")
+
+    fig.subplots_adjust(left=0.02, right=0.98, top=0.88, bottom=0.07, wspace=0.08)
+    FuncAnimation(fig, frame, frames=T).save(args.out / "longest.gif", writer=PillowWriter(fps=args.fps))
+    frame(T - 1)
+    fig.savefig(args.out / "longest.png", dpi=100)
+    plt.close(fig)
+    lines = "\n".join(f"- {nm}: maze {pick[nm] + 1}, shortest route {tasks[pick[nm]]['steps']}, reached in "
+                       f"{eps[(nm, pick[nm])]['steps']} steps" if pick[nm] is not None else f"- {nm}: no success"
+                       for nm in names)
+    table = "\n".join(f"| {nm} | " + " | ".join(("✓ " + str(eps[(nm, i)]["steps"]) if eps[(nm, i)]["reached"] else "✗")
+                                              if (nm, i) in eps else "–" for i in range(len(tasks))) + " |" for nm in names)
+    (args.out / "README.md").write_text(
+        f"# Longest solved maze\n\n{len(tasks)} held-out tasks with shortest routes {args.min_steps}–{args.max_steps_route}"
+        f" steps; replanning every {args.replan_every} steps. Shown (`longest.gif`):\n\n{lines}\n\n| entry | "
+        + " | ".join(f"{i + 1} ({t['steps']})" for i, t in enumerate(tasks)) + " |\n|---|" + "---|" * len(tasks)
+        + "\n" + table + "\n")
+    print(lines)
     print(f"-> {args.out}")
 
 
