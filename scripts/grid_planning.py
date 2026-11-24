@@ -1,0 +1,286 @@
+"""§13 step 3: plan on held-out procedural mazes with the grid world model and a step-distance cost.
+
+    uv run python scripts/grid_planning.py <grid-wm run>                         # train the head, then plan
+    uv run python scripts/grid_planning.py <grid-wm run> --head <earlier folder> # reuse its head, plan only
+    uv run python scripts/grid_planning.py <grid-wm run> --horizons 16 32 64 --modes distance latent
+
+1. Distance head (theory-notes §11) on the frozen grid latents: φ = small transformer over the 64
+   patch latents, mean-pooled, MLP; d = ‖φ(x) − φ(y)‖. Trained as avenue A: d ≤ 1 on observed steps
+   (dual ascent on μ), random pairs within an episode pushed apart. No layout conditioning: the
+   grid itself carries the walls (step 1).
+2. Head check on held-out mazes: Spearman ρ between d and the true step count (BFS) for random
+   pairs within an episode.
+3. MPC with PlanningSuite, exactly as scripts/m4_planning.py (same episodes: seed 1, held-out
+   bank maze_seed = 1, goals "any", T = 100, CEM 256 / 32 / 5, replan every step), with the
+   grid model behind a thin adapter (.encoder -> flattened grid, .predictor -> μ of the dynamics).
+   The true-dynamics oracle runs on the same episodes. Earlier best on these episodes (whole-frame
+   models + layout heads): P0 0.41–0.45, P3 + innovation 0.45–0.49; oracle 0.74 / 0.82 / 0.84
+   at H = 32 / 64 / 96.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import datetime
+import json
+import pathlib
+import sys
+import time
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+import optax
+import orbax.checkpoint as ocp
+import tyro
+from flax import nnx
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import grid_world_model as gw  # noqa: E402
+import m4_planning as m4  # noqa: E402
+from third_brain.data import default_policy, rollout_batch  # noqa: E402
+from third_brain.env import stage2  # noqa: E402
+from third_brain.losses.distance import distance_loss_from_embeddings  # noqa: E402
+from third_brain.models.distance import pair_distance  # noqa: E402
+from third_brain.models.patch import Block  # noqa: E402
+from third_brain.planning import CEMConfig  # noqa: E402
+from third_brain.planning.latent import PlanningSuite  # noqa: E402
+
+
+@dataclasses.dataclass(frozen=True)
+class Args:
+    run: tyro.conf.Positional[pathlib.Path]  # scripts/grid_world_model.py output
+    head: pathlib.Path | None = None  # earlier grid-planning folder: reuse its head
+    # head training (as scripts/train_distance.py)
+    head_steps: int = 3000
+    batch_episodes: int = 32
+    seq_len: int = 32
+    n_pairs: int = 2048
+    lr: float = 1e-3
+    mu_init: float = 10.0
+    mu_step: float = 100.0
+    tol: float = 1e-3
+    out_dim: int = 64
+    head_width: int = 96
+    head_depth: int = 2
+    head_seed: int = 0
+    # planning (as scripts/m4_planning.py)
+    horizons: tuple[int, ...] = (16, 32, 64)
+    modes: tuple[str, ...] = ("distance",)
+    oracle: bool = True
+    episodes: int = 128
+    chunk: int = 8  # episodes per batch (memory: 256 candidates × H grids each)
+    episode_len: int = 100
+    n_samples: int = 256
+    n_elites: int = 32
+    n_iters: int = 5
+    seed: int = 1
+    goal_mode: str = "any"
+    maze_seed: int = 1
+    out_root: pathlib.Path = pathlib.Path("experiments")
+
+
+# ---------------------------------------------------------------- models
+
+class GridDistanceHead(nnx.Module):
+    """φ: flattened grid (..., P·D) -> (..., out_dim): tokens = linear(z_p) + position, transformer
+    blocks, mean pool, 2-layer MLP. Symmetric ℓ2 distance (§11)."""
+
+    asym = False
+    layout_cond = False
+
+    def __init__(self, n_patches: int, latent_dim: int, out_dim: int = 64, width: int = 96, depth: int = 2,
+                 heads: int = 4, *, rngs: nnx.Rngs):
+        self.P, self.D, self.out_dim = n_patches, latent_dim, out_dim
+        self.inp = nnx.Linear(latent_dim, width, rngs=rngs)
+        self.pos = nnx.Param(0.02 * jax.random.normal(rngs.params(), (n_patches, width)))
+        self.blocks = nnx.List([Block(width, heads, rngs=rngs) for _ in range(depth)])
+        self.ln = nnx.LayerNorm(width, rngs=rngs)
+        self.fc1 = nnx.Linear(width, 256, rngs=rngs)
+        self.fc2 = nnx.Linear(256, out_dim, rngs=rngs)
+
+    def __call__(self, z: jax.Array) -> jax.Array:
+        lead = z.shape[:-1]
+        h = self.inp(z.reshape(-1, self.P, self.D)) + self.pos[...]  # (N, P, W)
+        for blk in self.blocks:
+            h = blk(h)
+        h = self.ln(h).mean(1)  # (N, W)
+        return self.fc2(nnx.gelu(self.fc1(h))).reshape(*lead, self.out_dim)
+
+    def distance(self, ea: jax.Array, eb: jax.Array) -> jax.Array:
+        return pair_distance(ea, eb)
+
+
+class FlatEncoder(nnx.Module):
+    def __init__(self, enc):
+        self.enc = enc
+
+    def __call__(self, x):  # (..., 64, 64, 3) float -> (..., P·D)
+        z = self.enc(x)
+        return z.reshape(*z.shape[:-2], -1)
+
+
+class GridAdapter(nnx.Module):
+    """What PlanningSuite needs from a memoryless model: .encoder and .predictor(z, a)."""
+
+    def __init__(self, wm):
+        self.encoder = FlatEncoder(wm.encoder)
+        self.dyn = wm.dynamics
+        self.P, self.D = wm.encoder.n_patches, wm.encoder.latent_dim
+
+    def predictor(self, z, a):
+        mu, _ = self.dyn(z.reshape(*z.shape[:-1], self.P, self.D), a)
+        return mu.reshape(z.shape)
+
+
+def load_wm(run: pathlib.Path):
+    cfg = json.loads((run / "config.json").read_text())
+    defaults = {f.name: f.default for f in dataclasses.fields(gw.Args)}
+    a = dataclasses.replace(gw.Args(), **{k: cfg.get(k, defaults[k]) for k in (*gw.MODEL_KEYS, "maze_layouts")})
+    wm = gw.make_model(a)
+    _, abstract = nnx.split(wm)
+    nnx.update(wm, ocp.StandardCheckpointer().restore((run / "checkpoint").resolve(), abstract))
+    return wm, a
+
+
+# ---------------------------------------------------------------- head
+
+def train_head(wm, params, args: Args, log):
+    P, D = wm.encoder.n_patches, wm.encoder.latent_dim
+    head = GridDistanceHead(P, D, args.out_dim, args.head_width, args.head_depth, rngs=nnx.Rngs(args.head_seed))
+    sched = optax.warmup_cosine_decay_schedule(0.0, args.lr, max(args.head_steps // 20, 1), args.head_steps, args.lr / 100)
+    opt = nnx.Optimizer(head, optax.adam(sched), wrt=nnx.Param)
+    policy = default_policy(params)
+    B, T = args.batch_episodes, args.seq_len
+    enc = FlatEncoder(wm.encoder)
+
+    @nnx.jit
+    def step(head, opt, enc, mu, key):
+        k_data, k_e, k_t = jax.random.split(key, 3)
+        obs, _, _ = rollout_batch(k_data, params, policy, T, B)  # (B, T+1, 64, 64, 3)
+        z = jax.lax.stop_gradient(enc(obs.astype(jnp.float32) / 255.0))  # (B, T+1, P·D): frozen
+        z_t, z_next = z[:, :-1].reshape(B * T, -1), z[:, 1:].reshape(B * T, -1)
+        flat = z.reshape(B * (T + 1), -1)
+        ep = jax.random.randint(k_e, (args.n_pairs, 1), 0, B)  # pairs within an episode (one maze)
+        idx = ep * (T + 1) + jax.random.randint(k_t, (args.n_pairs, 2), 0, T + 1)
+
+        def lossf(h):
+            return distance_loss_from_embeddings(h.distance, h(z_t), h(z_next), h(flat[idx[:, 0]]), h(flat[idx[:, 1]]), mu)
+
+        (loss, aux), grads = nnx.value_and_grad(lossf, has_aux=True)(head)
+        opt.update(head, grads)
+        return loss, aux
+
+    mu = jnp.asarray(args.mu_init)
+    key, t0 = jax.random.key(10_000 + args.head_seed), time.perf_counter()
+    for i in range(args.head_steps):
+        loss, aux = step(head, opt, enc, mu, jax.random.fold_in(key, i))
+        mu = jnp.maximum(mu + args.mu_step * (aux["penalty"] - args.tol), 0.0)  # dual ascent
+        if i % 100 == 0 or i == args.head_steps - 1:
+            row = {"kind": "head", "step": i, "loss": float(loss), "mu": float(mu),
+                   **{k: float(v) for k, v in aux.items()}, "seconds": time.perf_counter() - t0}
+            log(row)
+            print(f"head step {i}: pair d {row['pair_d']:.1f}, edge q99 {row['edge_q99']:.2f}, μ {row['mu']:.1f} "
+                  f"({row['seconds']:.0f}s)", flush=True)
+    return head
+
+
+def spearman(a, b):
+    ra, rb = np.argsort(np.argsort(a)), np.argsort(np.argsort(b))
+    return float(np.corrcoef(ra, rb)[0, 1])
+
+
+def check_head(wm, head, params, n_ep: int = 32, per_ep: int = 16) -> dict:
+    """ρ(d, true steps) on held-out mazes, pairs within an episode."""
+    obs, _, gt = rollout_batch(jax.random.key(4242), params, default_policy(params), 64, n_ep)
+    enc = nnx.jit(lambda e, x: FlatEncoder(e)(x.astype(jnp.float32) / 255.0))
+    z = np.stack([np.asarray(enc(wm.encoder, obs[i])) for i in range(n_ep)])  # (n, T+1, P·D)
+    rng = np.random.default_rng(0)
+    i, j = rng.integers(0, obs.shape[1], (2, n_ep, per_ep))
+    e = np.asarray(nnx.jit(lambda h, x: h(x))(head, jnp.asarray(z)))  # (n, T+1, m)
+    ep = np.arange(n_ep)[:, None]
+    d = np.linalg.norm(e[ep, i] - e[ep, j], axis=-1).reshape(-1)
+    pos = np.asarray(gt.agent_pos)
+    walls = np.repeat(np.asarray(gt.walls[:, 0])[:, None], per_ep, 1).reshape(n_ep * per_ep, *gt.walls.shape[2:])
+    steps = m4.true_steps(params, pos[ep, i].reshape(-1, 2), pos[ep, j].reshape(-1, 2), walls=walls)
+    ok = np.isfinite(steps) & (steps >= 0)
+    return {"head_rho_heldout": spearman(d[ok], steps[ok]), "head_pairs": int(ok.sum()),
+            "head_d_per_true_step": float(np.median(d[ok & (steps > 0)] / steps[ok & (steps > 0)]))}
+
+
+# ---------------------------------------------------------------- main
+
+def main(args: Args) -> pathlib.Path:
+    base = f"{datetime.date.today():%Y-%m-%d}-grid-planning"
+    out, i = args.out_root / base, 2
+    while out.exists():
+        out, i = args.out_root / f"{base}-{i}", i + 1
+    out.mkdir(parents=True)
+    (out / "config.json").write_text(json.dumps({k: (str(v) if isinstance(v, pathlib.Path) else v)
+                                                 for k, v in dataclasses.asdict(args).items()}, indent=2))
+    log_f = (out / "metrics.jsonl").open("a")
+
+    def log(row):
+        log_f.write(json.dumps(row) + "\n")
+        log_f.flush()
+
+    wm, wa = load_wm(args.run)
+    p_train = stage2(layout="procedural", maze_layouts=wa.maze_layouts, maze_seed=0)
+    p_test = stage2(layout="procedural", maze_layouts=wa.maze_layouts, maze_seed=args.maze_seed)
+    P, D = wm.encoder.n_patches, wm.encoder.latent_dim
+    if args.head is None:
+        head = train_head(wm, p_train, args, log)
+        ckpt = ocp.StandardCheckpointer()
+        ckpt.save((out / "head").resolve(), nnx.state(head))
+        ckpt.wait_until_finished()
+    else:
+        hc = json.loads((args.head / "config.json").read_text())
+        head = GridDistanceHead(P, D, hc["out_dim"], hc["head_width"], hc["head_depth"], rngs=nnx.Rngs(0))
+        _, abstract = nnx.split(head)
+        nnx.update(head, ocp.StandardCheckpointer().restore((args.head / "head").resolve(), abstract))
+    hrow = check_head(wm, head, p_test)
+    log({"kind": "head_check", **hrow})
+    print(f"head on held-out mazes: ρ(d, true steps) = {hrow['head_rho_heldout']:.3f}", flush=True)
+
+    plan_params = dataclasses.replace(p_test, goal_mode=args.goal_mode)
+    adapter = GridAdapter(wm)
+    rows = []
+    for H in args.horizons:
+        cem = CEMConfig(horizon=H, n_samples=args.n_samples, n_elites=args.n_elites, n_iters=args.n_iters)
+        suite = PlanningSuite(adapter, plan_params, cem, episode_len=args.episode_len, replan_every=1,
+                              distance_head=head if "distance" in args.modes else None)
+        for mode in ((*args.modes, "true") if args.oracle else args.modes):
+            t0 = time.perf_counter()
+            r = m4.run_cell(suite, mode, args, None, plan_params)
+            row = {"kind": "plan", "model": "true" if mode == "true" else "grid", "mode": mode, "H": H, **r,
+                   "seconds": time.perf_counter() - t0}
+            rows.append(row)
+            log(row)
+            print(f"H={H:3d} {mode:9s} success {r['success']:.3f}  final {r['final_dist']:.3f}  "
+                  f"by true steps {r['success_by_true_steps']}  ({row['seconds']:.0f}s)", flush=True)
+    log_f.close()
+    write_readme(out, args, hrow, rows)
+    print(f"-> {out}")
+    return out
+
+
+def write_readme(out, args, hrow, rows):
+    bins = list(rows[0]["success_by_true_steps"]) if rows else []
+    fmt = lambda v: "–" if v is None else f"{v:.2f}"  # noqa: E731
+    table = "\n".join(f"| {r['H']} | {r['mode']} | {r['success']:.3f} | {r['final_dist']:.3f} | "
+                      + " | ".join(fmt(r["success_by_true_steps"][b]) for b in bins) + " |" for r in rows)
+    (out / "README.md").write_text(
+        "# Planning on held-out mazes with the grid world model (§13 step 3)\n\n"
+        f"World model: `{args.run}`. Head: {'trained here' if args.head is None else f'from `{args.head}`'}; "
+        f"held-out ρ(d, true steps) = {hrow['head_rho_heldout']:.3f} ({hrow['head_pairs']} pairs).\n\n"
+        f"Episodes as `scripts/m4_planning.py`: {args.episodes} held-out mazes (maze_seed {args.maze_seed}), seed "
+        f"{args.seed}, goals '{args.goal_mode}', T = {args.episode_len}, CEM {args.n_samples}/{args.n_elites}/"
+        f"{args.n_iters}, replan every step.\n\n**Hypothesis:** with walls in the latents and a step-distance cost "
+        "on them, learned planning closes most of the gap to the true-dynamics oracle (earlier learned best "
+        "0.45–0.49 vs oracle 0.74–0.84).\n\n| H | mode | success | final distance | " +
+        " | ".join(f"true steps {b}" for b in bins) + " |\n|---|---|---|---|" + "---|" * len(bins) + "\n" + table +
+        "\n\n**Conclusion:** (to fill in)\n")
+
+
+if __name__ == "__main__":
+    main(tyro.cli(Args))

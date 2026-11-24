@@ -131,4 +131,5 @@ uv run python scripts/viz/watch_latent_planner.py experiments/<run>  # watch ima
 - Hierarchical JEPA (H-JEPA, Zhang et al. 2026: SIGReg per level, AntMaze 18% -> 73%) noted as a later option; not started (owner: keep in mind).
 - Step 2 built: `scripts/grid_world_model.py` (local patch encoder + grid dynamics; wall-crossing test of decoded imagination on held-out mazes vs a wall-blind replay).
 - Step 2 result: grid world model's imagination respects held-out walls (3% vs 14% wall-blind episodes cross in 32 steps; pos err 0.09 vs 0.22 at k = 32). Trains with remat (2.5 GiB).
-- **Next (proposed):** planning on held-out mazes with the grid model (needs a cost: distance head on grid latents); seeds.
+- Step 3 built: `scripts/grid_planning.py` (grid distance head + PlanningSuite via an adapter; same episodes as the earlier procedural planning, oracle alongside).
+- **Next:** run step 3; second seed of the grid world model.
