@@ -53,8 +53,8 @@ class Args:
     head: pathlib.Path | None = None  # earlier grid-planning folder: reuse its head
     # head training (as scripts/train_distance.py)
     head_steps: int = 3000
-    batch_episodes: int = 32
-    seq_len: int = 32
+    batch_episodes: int = 8
+    seq_len: int = 256  # long episodes: random pairs must span the maze (32 learned only local distances, §13)
     n_pairs: int = 1024
     head_remat: bool = True  # recompute head activations in the backward pass (GPU memory)
     imag_steps: int = 8  # also train on world-model imagination: K open-loop steps from a random start (0 = off)
@@ -268,6 +268,47 @@ def check_head_imagined(wm, head, params, n: int = 24, T: int = 32) -> dict:
             "head_rho_imagined_traj": spearman(d_i[:, m].ravel(), steps[:, m].ravel())}
 
 
+def check_head_maze(wm, head, params, n_mazes: int = 3, goals: int = 4, starts: int = 10, seed: int = 0) -> dict:
+    """The test that matters for planning: the whole maze. Agent on every free lattice cell of held-out
+    mazes (real frames), Spearman of d(cell → goal) with BFS steps over all cells, and greedy descent on d
+    from starts ≥ 8 steps away (budget 3× the shortest route) vs descending the straight-line distance."""
+    from third_brain.env import EnvState, render, reset
+    from third_brain.probes.distance import bfs_steps, greedy_descent, step_lattice
+
+    emb = nnx.jit(lambda e, h, x: h(FlatEncoder(e)(x.astype(jnp.float32) / 255.0)))
+    rng = np.random.default_rng(seed)
+    rhos, ok_h, ok_e = [], [], []
+    for m in range(n_mazes):
+        st, _ = reset(jax.random.key(5000 + 100 * seed + m), params)
+        act = tuple(tuple(map(float, r)) for r in np.asarray(st.walls) if r[0] > -5)
+        lp = dataclasses.replace(params, walls=act, maze_segments=(), maze_masks=())
+        xs, free, off, can = step_lattice(lp)
+        cells = np.argwhere(free)
+        pos = np.stack([xs[cells[:, 0]], xs[cells[:, 1]]], -1).astype(np.float32)
+        frames = jax.vmap(lambda q: render(EnvState(agent_pos=q, agent_vel=jnp.zeros(2), goal_pos=jnp.zeros(2),
+                                                    t=jnp.array(0), walls=st.walls), params))(jnp.asarray(pos))
+        E = np.concatenate([np.asarray(emb(wm.encoder, head, frames[i:i + 256])) for i in range(0, len(frames), 256)])
+        for _ in range(goals):
+            gi = int(rng.integers(len(cells)))
+            g = tuple(cells[gi])
+            bfs = bfs_steps(free, off, can, g)
+            d = np.full(free.shape, np.inf)
+            d[tuple(cells.T)] = np.linalg.norm(E - E[gi], axis=-1)
+            eu = np.full(free.shape, np.inf)
+            eu[tuple(cells.T)] = np.linalg.norm(pos - pos[gi], axis=-1)
+            b = bfs[tuple(cells.T)]
+            fin = np.isfinite(b)
+            rhos.append(spearman(d[tuple(cells.T)][fin], b[fin]))
+            for _ in range(starts):
+                s0 = tuple(cells[rng.integers(len(cells))])
+                if not np.isfinite(bfs[s0]) or bfs[s0] < 8:
+                    continue
+                ok_h.append(greedy_descent(d, free, off, can, s0, g, int(3 * bfs[s0])))
+                ok_e.append(greedy_descent(eu, free, off, can, s0, g, int(3 * bfs[s0])))
+    return {"head_rho_whole_maze": float(np.mean(rhos)), "greedy_head": float(np.mean(ok_h)),
+            "greedy_straight_line": float(np.mean(ok_e)), "greedy_n": len(ok_h)}
+
+
 # ---------------------------------------------------------------- planning cells
 
 def episode_keys(args: Args) -> jax.Array:
@@ -327,10 +368,12 @@ def main(args: Args) -> pathlib.Path:
         head = GridDistanceHead(P, D, hc["out_dim"], hc["head_width"], hc["head_depth"], rngs=nnx.Rngs(0))
         _, abstract = nnx.split(head)
         nnx.update(head, ocp.StandardCheckpointer().restore((args.head / "head").resolve(), abstract))
-    hrow = {**check_head(wm, head, p_test), **check_head_imagined(wm, head, p_test)}
+    hrow = {**check_head(wm, head, p_test), **check_head_imagined(wm, head, p_test), **check_head_maze(wm, head, p_test)}
     log({"kind": "head_check", **hrow})
     print(f"head on held-out mazes: ρ(d, true steps) = {hrow['head_rho_heldout']:.3f}; along trajectories: real grids "
           f"{hrow['head_rho_real_traj']:.3f}, imagined grids {hrow['head_rho_imagined_traj']:.3f}", flush=True)
+    print(f"whole maze (real frames): ρ(d, BFS) = {hrow['head_rho_whole_maze']:.3f}; greedy descent from ≥ 8 steps "
+          f"{hrow['greedy_head']:.2f} (straight line {hrow['greedy_straight_line']:.2f}, n = {hrow['greedy_n']})", flush=True)
     if args.check_only:
         return out
 

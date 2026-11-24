@@ -1,0 +1,22 @@
+{
+  "variants": "experiments/2026-11-23-m4-variants-stage2-procedural-reflect0.1-centred-4",
+  "heads": "experiments/2026-11-23-distance-heads-stage2-procedural-reflect0.1-layout",
+  "out": "experiments/2026-11-24-demo-procedural-outcomes",
+  "models": [
+    "mlp",
+    "invariant-innov"
+  ],
+  "seed": 0,
+  "n_mazes": 8,
+  "maze_seed": 1,
+  "min_steps": 6,
+  "max_steps_route": 24,
+  "horizon": 16,
+  "n_samples": 256,
+  "n_elites": 32,
+  "n_iters": 5,
+  "max_steps": 100,
+  "only": [],
+  "fps": 8,
+  "select": true
+}

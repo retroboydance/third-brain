@@ -66,6 +66,7 @@ class Args:
     max_steps: int = 100
     only: tuple[str, ...] = ()  # e.g. "mlp:0" = model mlp, maze 0; run just these, then draw later
     fps: int = 8
+    select: bool = False  # draw one success and one failure per model (the first of each, in maze order)
 
 
 def active(walls) -> tuple:
@@ -176,6 +177,8 @@ def main(args: Args) -> None:
             cache = args.out / "episodes" / f"{mname}-{i}.npz"
             if args.only and tag not in args.only:
                 continue
+            if args.select and not args.only and not cache.exists():  # draw from the episodes already run
+                continue
             if cache.exists():
                 f = np.load(cache)
                 ep = {"path": f["path"], "plans": f["plans"], "reached": bool(f["reached"]), "steps": int(f["steps"])}
@@ -187,6 +190,8 @@ def main(args: Args) -> None:
                   f"{'reached' if ep['reached'] else 'not reached'} in {ep['steps']} steps", flush=True)
     if args.only:
         return
+    if args.select:
+        return draw_selected(args, tasks, eps)
     T = max(e["steps"] for e in eps.values()) + 2 * args.fps
     fig, axes = plt.subplots(len(args.models), len(tasks), figsize=(3.2 * len(tasks), 3.7 * len(args.models)), dpi=80,
                              squeeze=False)
@@ -214,6 +219,50 @@ def main(args: Args) -> None:
         "replanning every step. Mazes and start/goal pairs are the first that met the route-length range, not chosen "
         "by outcome.\n\n| model | " + " | ".join(f"maze {i + 1} (shortest {t['steps']})" for i, t in enumerate(tasks)) +
         " |\n|---|" + "---|" * len(tasks) + "\n" + rows + "\n\n`mazes.gif`, `final.png`.\n")
+    print(f"-> {args.out}")
+
+
+def draw_selected(args: Args, tasks, eps) -> None:
+    """Rows: models; columns: the first success and the first failure of that model (maze order)."""
+    panels = []
+    for m in args.models:
+        ok = [i for i in range(len(tasks)) if (m, i) in eps and eps[(m, i)]["reached"]]
+        bad = [i for i in range(len(tasks)) if (m, i) in eps and not eps[(m, i)]["reached"]]
+        panels.append([(m, ok[0] if ok else None, "success"), (m, bad[0] if bad else None, "failure")])
+    used = [e for row in panels for (m, i, _) in row if i is not None for e in [eps[(m, i)]]]
+    T = max(e["steps"] for e in used) + 2 * args.fps
+    fig, axes = plt.subplots(len(args.models), 2, figsize=(7.0, 3.9 * len(args.models)), dpi=90, squeeze=False)
+    fig.text(0.5, 0.01, "★ goal · blue: path so far · red dashes: route the planner imagines right now · "
+             "mazes never seen in training", ha="center", fontsize=8, color="#444")
+
+    def frame(t):
+        for r, row in enumerate(panels):
+            for c, (m, i, kind) in enumerate(row):
+                ax = axes[r, c]
+                if i is None:
+                    ax.cla(), ax.axis("off")
+                    ax.set_title(f"{NAMES.get(m, m)}\nno {kind} among {len(tasks)} mazes", fontsize=8)
+                    continue
+                draw(ax, tasks[i], eps[(m, i)], t,
+                     f"{NAMES.get(m, m)}: a {kind}\nmaze {i + 1}, shortest route {tasks[i]['steps']}")
+
+    fig.subplots_adjust(left=0.02, right=0.98, top=0.93, bottom=0.05, wspace=0.08, hspace=0.3)
+    FuncAnimation(fig, frame, frames=T).save(args.out / "mazes.gif", writer=PillowWriter(fps=args.fps))
+    frame(T - 1)
+    fig.savefig(args.out / "final.png", dpi=100)
+    plt.close(fig)
+    rows = "\n".join(f"| {NAMES.get(m, m)} | " + " | ".join(
+        (f"{'✓' if eps[(m, i)]['reached'] else '✗'} {eps[(m, i)]['steps']}" if (m, i) in eps else "not run")
+        for i in range(len(tasks))) + " |" for m in args.models)
+    (args.out / "config.json").write_text(json.dumps({k: str(v) if isinstance(v, pathlib.Path) else v
+                                                     for k, v in dataclasses.asdict(args).items()}, indent=2))
+    (args.out / "README.md").write_text(
+        f"# Planning in unseen procedural mazes: a success and a failure per model\n\nWorld models `{args.variants}` "
+        f"(seed {args.seed}), distance heads `{args.heads}`, held-out mazes (maze_seed {args.maze_seed}), CEM H = "
+        f"{args.horizon}, replanning every step. {len(tasks)} mazes with shortest routes {args.min_steps}–"
+        f"{args.max_steps_route} steps, taken in order; the GIF shows each model's first success and first failure.\n\n"
+        "| model | " + " | ".join(f"maze {i + 1} ({t['steps']})" for i, t in enumerate(tasks)) + " |\n|---|"
+        + "---|" * len(tasks) + "\n" + rows + "\n\n`mazes.gif`, `final.png`.\n")
     print(f"-> {args.out}")
 
 
