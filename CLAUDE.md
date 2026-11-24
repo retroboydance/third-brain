@@ -139,4 +139,5 @@ uv run python scripts/viz/watch_latent_planner.py experiments/<run>  # watch ima
 - Grid-P3 built (`--dynamics vp`, theory-notes §14) + LeHami-style collapse ratios in the evaluation. Grid-P0 baseline: imagined motion 0.67× real at k = 1, 0.83–0.90× at 4–16.
 - Push-T ready for later: official wrapper (`uv sync --group pusht`) and a pure-JAX version matching it to 2.6 px after 25 contact-heavy steps (diverges only after wall pinning); `docs/environment-spec.md`.
 - Grid-P3 seed 0: tied with grid-P0, small long-rollout edges (latent err k32 0.365 vs 0.400, motion contraction k16 0.91 vs 0.89); 1-step averaging unchanged (0.70 vs 0.67).
-- **Next:** grid-P3 head + planning (H 16, k 4); seeds 1–2 of both (`bash scripts/queue_seeds.sh`, overnight).
+- DGX Spark set up (docs/spark.md): `scripts/queue_spark.sh` runs the four seed runs in parallel and publishes results/weights to GitHub. The repo needs a GitHub remote first.
+- **Next:** grid-P3 head + planning at H 16/32 and grid-P0 at H 32 (laptop); seeds on the Spark.
