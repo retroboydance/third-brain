@@ -19,6 +19,9 @@ dev = ["pytest>=9.2"]
 # CUDA JAX, installed by default so plain `uv sync` / `uv run` keep the GPU build.
 # On a machine without an NVIDIA GPU: `uv sync --no-group gpu` (JAX falls back to CPU either way).
 gpu = ["jax[cuda12]>=0.12.1"]
+# Official Push-T (pymunk physics), for evaluation against published numbers. Optional: `uv sync --group pusht`.
+# pymunk < 7: gym-pusht 0.1.8 calls Space.add_collision_handler, removed in pymunk 7.
+pusht = ["gym-pusht>=0.1.8", "pymunk>=6.11,<7"]
 
 [tool.uv]
 default-groups = ["dev", "gpu"]
