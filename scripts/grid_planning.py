@@ -70,7 +70,9 @@ class Args:
     modes: tuple[str, ...] = ("distance",)
     oracle: bool = True
     episodes: int = 128
-    chunk: int = 8  # episodes per batch (memory: 256 candidates × H grids each)
+    chunk: int = 8  # episodes computed per batch (memory); the episodes themselves are generated in groups of 64
+    group: int = 64  # as scripts/m4_planning.py's chunk: same group size = same episodes as the earlier runs
+    replan_every: int = 1  # k > 1: execute k actions per plan (k× cheaper; leans on multi-step accuracy)
     episode_len: int = 100
     n_samples: int = 256
     n_elites: int = 32
@@ -218,6 +220,35 @@ def check_head(wm, head, params, n_ep: int = 32, per_ep: int = 16) -> dict:
             "head_d_per_true_step": float(np.median(d[ok & (steps > 0)] / steps[ok & (steps > 0)]))}
 
 
+# ---------------------------------------------------------------- planning cells
+
+def episode_keys(args: Args) -> jax.Array:
+    """The episode keys scripts/m4_planning.py uses (groups of `group`, each from fold_in(seed, start))."""
+    ks = [jax.random.split(jax.random.fold_in(jax.random.key(args.seed), i), min(args.group, args.episodes - i))
+          for i in range(0, args.episodes, args.group)]
+    return jnp.concatenate(ks)
+
+
+def run_cell(suite, mode, args: Args, params, label: str = "") -> dict:
+    keys = episode_keys(args)
+    chunks, t0 = [], time.perf_counter()
+    for i in range(0, len(keys), args.chunk):
+        o = suite.run_keys(mode, keys[i:i + args.chunk])
+        chunks.append(jax.tree.map(np.asarray, o))
+        done = min(i + args.chunk, len(keys))
+        el = time.perf_counter() - t0
+        print(f"  {label}: {done}/{len(keys)} episodes, {el / 60:.1f} min, about {el / done * (len(keys) - done) / 60:.0f} "
+              f"min left (success so far {np.mean([c['success'].any(1).mean() for c in chunks]):.2f})", flush=True)
+    o = {k: np.concatenate([c[k] for c in chunks]) for k in chunks[0]}
+    s = m4.summarise(o, params.goal_radius)
+    r = s["reached"]
+    steps = m4.true_steps(params, o["pos"][:, 0], o["goal"], walls=o.get("walls"))
+    by_steps = {f"{lo}-{hi}": float(r[(steps >= lo) & (steps < hi)].mean()) if ((steps >= lo) & (steps < hi)).any()
+                else None for lo, hi in m4.STEP_BINS}
+    return {"success": float(r.mean()), "final_dist": float(s["final_dist"].mean()),
+            "success_by_true_steps": by_steps, "mean_true_steps": float(steps.mean())}
+
+
 # ---------------------------------------------------------------- main
 
 def main(args: Args) -> pathlib.Path:
@@ -258,11 +289,11 @@ def main(args: Args) -> pathlib.Path:
     rows = []
     for H in args.horizons:
         cem = CEMConfig(horizon=H, n_samples=args.n_samples, n_elites=args.n_elites, n_iters=args.n_iters)
-        suite = PlanningSuite(adapter, plan_params, cem, episode_len=args.episode_len, replan_every=1,
+        suite = PlanningSuite(adapter, plan_params, cem, episode_len=args.episode_len, replan_every=args.replan_every,
                               distance_head=head if "distance" in args.modes else None)
         for mode in ((*args.modes, "true") if args.oracle else args.modes):
             t0 = time.perf_counter()
-            r = m4.run_cell(suite, mode, args, None, plan_params)
+            r = run_cell(suite, mode, args, plan_params, label=f"H={H} {mode}")
             row = {"kind": "plan", "model": "true" if mode == "true" else "grid", "mode": mode, "H": H, **r,
                    "seconds": time.perf_counter() - t0}
             rows.append(row)

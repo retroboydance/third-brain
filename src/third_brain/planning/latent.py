@@ -213,6 +213,7 @@ class PlanningSuite:
             self._phi_grid, self._lookup, self.lattice_cost = jax.jit(phi_grid), lookup, lattice_cost
             modes = (*MODES, "distance", "true_distance")
         self._run = {m: jax.jit(functools.partial(self._episodes, m), static_argnames="n") for m in modes}
+        self._run_keys = {m: jax.jit(functools.partial(self._episodes_keys, m)) for m in modes}
 
     def set_state(self, model: Any) -> None:
         """Swap in another trained model with the same architecture (e.g. another seed) and
@@ -292,6 +293,19 @@ class PlanningSuite:
 
     def _episodes(self, mode: Mode, key, state, probe, head_state, n: int):
         return jax.vmap(lambda k: self._episode(mode, k, state, probe, head_state))(jax.random.split(key, n))
+
+    def _episodes_keys(self, mode: Mode, keys, state, probe, head_state):
+        return jax.vmap(lambda k: self._episode(mode, k, state, probe, head_state))(keys)
+
+    def run_keys(self, mode: Mode, keys: jax.Array, probe: dict | None = None) -> dict:
+        """Episodes for explicit per-episode keys: run_keys(m, jax.random.split(key, n)) == run(m, key, n).
+        Lets a caller reproduce episodes generated in large groups while computing them in small batches."""
+        if mode in ("distance", "true_distance") and self.head_state is None:
+            raise ValueError(f"mode {mode!r} needs PlanningSuite(..., distance_head=head)")
+        if mode in ("probe", "true_distance"):
+            raise NotImplementedError("run_keys supports latent, true and distance modes")
+        dummy = {"x_mean": jnp.zeros(1), "x_std": jnp.ones(1), "y_mean": jnp.zeros(2), "W": jnp.zeros((1, 2))}
+        return self._run_keys[mode](keys, self.state, probe if probe is not None else dummy, self.head_state)
 
     def run(self, mode: Mode, key: jax.Array, n: int, probe: dict | None = None) -> dict:
         """n episodes of length T. Returns pos (n, T+1, 2), goal (n, 2), success (n, T), start_dist (n,)."""
