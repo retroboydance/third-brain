@@ -132,4 +132,6 @@ uv run python scripts/viz/watch_latent_planner.py experiments/<run>  # watch ima
 - Step 2 built: `scripts/grid_world_model.py` (local patch encoder + grid dynamics; wall-crossing test of decoded imagination on held-out mazes vs a wall-blind replay).
 - Step 2 result: grid world model's imagination respects held-out walls (3% vs 14% wall-blind episodes cross in 32 steps; pos err 0.09 vs 0.22 at k = 32). Trains with remat (2.5 GiB).
 - Step 3 built: `scripts/grid_planning.py` (grid distance head + PlanningSuite via an adapter; same episodes as the earlier procedural planning, oracle alongside).
-- **Next:** run step 3; second seed of the grid world model.
+- Step 3 so far: H = 16 (replan every 4): grid model + head 0.26 vs oracle 0.66; the head misread imagined grids (ρ 0.62 vs 0.87 real). Imagination-aware head (`--imag-steps 8`): imagined 0.72, real 0.84 (`experiments/2026-11-24-grid-planning-5`).
+- H-JEPA paper notes incl. theory appendix: `docs/papers/zhang2026-h-jepa.md` (marginal SIGReg can't exclude slow-feature collapse; time pooled into SIGReg's sample axis inflates it, as our grid model does).
+- **Next:** plan with the imagination-aware head; second seed of the grid world model.

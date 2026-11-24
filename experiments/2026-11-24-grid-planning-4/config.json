@@ -1,0 +1,37 @@
+{
+  "run": "experiments/2026-11-23-grid-wm-local0-per_position-K4-s0-2",
+  "head": "experiments/2026-11-24-grid-planning-3",
+  "head_steps": 3000,
+  "batch_episodes": 32,
+  "seq_len": 32,
+  "n_pairs": 1024,
+  "head_remat": true,
+  "lr": 0.001,
+  "mu_init": 10.0,
+  "mu_step": 100.0,
+  "tol": 0.001,
+  "out_dim": 64,
+  "head_width": 96,
+  "head_depth": 2,
+  "head_seed": 0,
+  "horizons": [
+    16,
+    32
+  ],
+  "modes": [
+    "distance"
+  ],
+  "oracle": true,
+  "episodes": 128,
+  "chunk": 8,
+  "group": 64,
+  "replan_every": 4,
+  "episode_len": 100,
+  "n_samples": 256,
+  "n_elites": 32,
+  "n_iters": 5,
+  "seed": 1,
+  "goal_mode": "any",
+  "maze_seed": 1,
+  "out_root": "experiments"
+}
