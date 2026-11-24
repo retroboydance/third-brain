@@ -137,4 +137,5 @@ uv run python scripts/viz/watch_latent_planner.py experiments/<run>  # watch ima
 - Whole-maze head test: both grid heads ρ 0.16–0.18 with BFS, greedy 3–6% (< straight line 23%): they learned only local distances (33-frame clips). Imagination-aware head plans no better (≈ 0.22 at 32/128). Fix: head on 256-step episodes.
 - Grid MLP head (256-step episodes, 20k steps, cached latents): whole-maze ρ 0.81 (was 0.30), greedy 0.19 (straight line 0.23), imagined ρ 0.76 (`experiments/2026-11-24-grid-planning-8`); planning with it: 0.41 at H = 16, k = 4 (old grid heads 0.26, oracle 0.66), goals 16–32 steps away 0.16 (was 0) (`experiments/2026-11-24-grid-planning-9`).
 - Grid-P3 built (`--dynamics vp`, theory-notes §14) + LeHami-style collapse ratios in the evaluation. Grid-P0 baseline: imagined motion 0.67× real at k = 1, 0.83–0.90× at 4–16.
+- Push-T ready for later: official wrapper (`uv sync --group pusht`) and a pure-JAX version matching it to 2.6 px after 25 contact-heavy steps (diverges only after wall pinning); `docs/environment-spec.md`.
 - **Next:** train grid-P3 (seed 0, then seeds 1–2 of both), compare collapse ratios, position error, crossings, planning.

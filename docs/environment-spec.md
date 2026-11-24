@@ -114,3 +114,27 @@ def render(state, params) -> jax.Array   # (64, 64, 3) uint8
 - `ball_visible` agrees with occluder geometry
 - Look-alike mode: agent and distractor sprites identical pixel-for-pixel when placed at the same position
 - Memory stage: key visible exactly for `cue_steps`; doors appear after `delay`
+
+## Push-T (benchmark; `env/pusht_official.py`, `env/pusht.py`)
+
+The common manipulation benchmark (Diffusion Policy, DINO-WM, LeWM, H-JEPA, FF-JEPA): a disk pushes a T-shaped block onto a fixed goal pose. Two versions:
+
+- **Official** (`OfficialPushT`): gym-pusht's pymunk environment behind our conventions. Optional dependencies, `uv sync --group pusht`. For evaluation against published numbers; CPU, ≈ 6 ms per step at 64 px.
+- **JAX** (`pusht.reset / step / rollout`): jit- and vmap-able, our rendering. For fast training data.
+
+**Shared definition (official units, arena [0, 512]², image rows = y):**
+- **agent:** a kinematic disk, radius 15, driven by PD control (k_p 100, k_v 20) to a target.
+- **block:** a T made of a 120 × 30 bar and a 30 × 90 stem; mass 1, moment of inertia 3000, centre of gravity (0, 45) in body coordinates. No friction, no restitution.
+- **damping:** pymunk's 0, meaning the block keeps none of its velocity, so it moves only while being pushed (quasi-static).
+- **walls and timing:** walls at 5 and 506; 10 substeps of 0.01 s per control step.
+- **goal and success:** goal pose (256, 256, π/4); success when the block covers more than 95% of the goal.
+- **actions:** a ∈ [−1, 1]². "relative" (default): target = agent + 64·a. "absolute": target = 256 + 256·a, the official action space rescaled.
+- **ground truth (evaluation only):** agent position, block pose (body origin, angle), coverage, success.
+
+**Placement convention:** the official `reset_to_state` sets the block's position and *then* its angle, rotating about the offset centre of gravity. So the block lands displaced: (256, 256, π/4) → (287.8, 269.2). Both versions reproduce this by default (datasets share it); `exact=True` / `official=False` places the block exactly.
+
+**Agreement** (`experiments/2026-11-24-pusht-compare`):
+- **agent:** exact.
+- **block in contact-heavy pushes:** 0.5 px / 0.24° after 10 steps, 2.6 px / 1.2° after 25.
+- **divergence:** only after the T is pinned against a wall by the agent, which is where the official T is forced into the wall.
+- **coverage:** within 0.6%.
