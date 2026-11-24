@@ -55,7 +55,8 @@ class Args:
     head_steps: int = 3000
     batch_episodes: int = 32
     seq_len: int = 32
-    n_pairs: int = 2048
+    n_pairs: int = 1024
+    head_remat: bool = True  # recompute head activations in the backward pass (GPU memory)
     lr: float = 1e-3
     mu_init: float = 10.0
     mu_step: float = 100.0
@@ -170,8 +171,11 @@ def train_head(wm, params, args: Args, log):
         ep = jax.random.randint(k_e, (args.n_pairs, 1), 0, B)  # pairs within an episode (one maze)
         idx = ep * (T + 1) + jax.random.randint(k_t, (args.n_pairs, 2), 0, T + 1)
 
+        emb = nnx.remat(lambda h, x: h(x)) if args.head_remat else (lambda h, x: h(x))
+
         def lossf(h):
-            return distance_loss_from_embeddings(h.distance, h(z_t), h(z_next), h(flat[idx[:, 0]]), h(flat[idx[:, 1]]), mu)
+            return distance_loss_from_embeddings(h.distance, emb(h, z_t), emb(h, z_next), emb(h, flat[idx[:, 0]]),
+                                                 emb(h, flat[idx[:, 1]]), mu)
 
         (loss, aux), grads = nnx.value_and_grad(lossf, has_aux=True)(head)
         opt.update(head, grads)
