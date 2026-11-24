@@ -1,0 +1,43 @@
+{
+  "run": "experiments/2026-11-24-grid-wm-local0-vp-per_position-K4-s0",
+  "head": null,
+  "head_steps": 20000,
+  "batch_episodes": 32,
+  "seq_len": 256,
+  "n_pairs": 4096,
+  "head_remat": true,
+  "imag_steps": 8,
+  "lr": 0.001,
+  "mu_init": 10.0,
+  "mu_step": 100.0,
+  "tol": 0.001,
+  "out_dim": 64,
+  "head_width": 96,
+  "head_depth": 2,
+  "head_seed": 0,
+  "head_arch": "mlp",
+  "head_hidden": 512,
+  "cache_episodes": 512,
+  "check_every": 2000,
+  "horizons": [
+    16,
+    32
+  ],
+  "modes": [
+    "distance"
+  ],
+  "oracle": false,
+  "check_only": false,
+  "episodes": 128,
+  "chunk": 8,
+  "group": 64,
+  "replan_every": 4,
+  "episode_len": 100,
+  "n_samples": 256,
+  "n_elites": 32,
+  "n_iters": 5,
+  "seed": 1,
+  "goal_mode": "any",
+  "maze_seed": 1,
+  "out_root": "experiments"
+}

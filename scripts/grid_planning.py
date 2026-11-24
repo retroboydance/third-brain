@@ -392,7 +392,8 @@ def run_cell(suite, mode, args: Args, params, label: str = "") -> dict:
     by_steps = {f"{lo}-{hi}": float(r[(steps >= lo) & (steps < hi)].mean()) if ((steps >= lo) & (steps < hi)).any()
                 else None for lo, hi in m4.STEP_BINS}
     return {"success": float(r.mean()), "final_dist": float(s["final_dist"].mean()),
-            "success_by_true_steps": by_steps, "mean_true_steps": float(steps.mean())}
+            "success_by_true_steps": by_steps, "mean_true_steps": float(steps.mean()),
+            "reached": r.astype(int).tolist(), "true_steps": np.asarray(steps).tolist()}  # per episode: paired tests
 
 
 # ---------------------------------------------------------------- main

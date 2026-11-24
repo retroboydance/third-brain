@@ -140,4 +140,5 @@ uv run python scripts/viz/watch_latent_planner.py experiments/<run>  # watch ima
 - Push-T ready for later: official wrapper (`uv sync --group pusht`) and a pure-JAX version matching it to 2.6 px after 25 contact-heavy steps (diverges only after wall pinning); `docs/environment-spec.md`.
 - Grid-P3 seed 0: tied with grid-P0, small long-rollout edges (latent err k32 0.365 vs 0.400, motion contraction k16 0.91 vs 0.89); 1-step averaging unchanged (0.70 vs 0.67).
 - DGX Spark set up (docs/spark.md): `scripts/queue_spark.sh` runs the four seed runs in parallel and publishes results/weights to GitHub. The repo needs a GitHub remote first.
-- **Next:** grid-P3 head + planning at H 16/32 and grid-P0 at H 32 (laptop); seeds on the Spark.
+- Grid-P3 planning (own head): H 16 0.477 vs grid-P0 0.406 (+0.07, ≈ 1.1 SE, suggestive); 16–32-step goals 0.27 vs 0.16; H 32 0.461 (`experiments/2026-11-24-grid-planning-11`). Planning now saves per-episode outcomes.
+- **Next:** reruns at H 16 for paired outcomes + grid-P0 at H 32 with oracle (laptop); seeds on the Spark.
