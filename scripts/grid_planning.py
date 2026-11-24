@@ -88,6 +88,7 @@ class GridDistanceHead(nnx.Module):
 
     asym = False
     layout_cond = False
+    sequential = False  # planning: embed the H imagined grids one step at a time (memory: 21.5 GiB -> see decisions)
 
     def __init__(self, n_patches: int, latent_dim: int, out_dim: int = 64, width: int = 96, depth: int = 2,
                  heads: int = 4, *, rngs: nnx.Rngs):
@@ -100,6 +101,11 @@ class GridDistanceHead(nnx.Module):
         self.fc2 = nnx.Linear(256, out_dim, rngs=rngs)
 
     def __call__(self, z: jax.Array) -> jax.Array:
+        if self.sequential and z.ndim >= 2:  # static: (H, ..., P·D) -> map over H
+            return jax.lax.map(self._embed, z)
+        return self._embed(z)
+
+    def _embed(self, z: jax.Array) -> jax.Array:
         lead = z.shape[:-1]
         h = self.inp(z.reshape(-1, self.P, self.D)) + self.pos[...]  # (N, P, W)
         for blk in self.blocks:
@@ -243,6 +249,7 @@ def main(args: Args) -> pathlib.Path:
     print(f"head on held-out mazes: ρ(d, true steps) = {hrow['head_rho_heldout']:.3f}", flush=True)
 
     plan_params = dataclasses.replace(p_test, goal_mode=args.goal_mode)
+    head.sequential = True
     adapter = GridAdapter(wm)
     rows = []
     for H in args.horizons:

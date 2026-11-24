@@ -70,6 +70,7 @@ Newest first within each section. Each entry has the decision and the reason.
 | Masked-patch work is named `masked_patches`, not M5 | M5 is the distractor milestone in the research plan |
 | Masked-patch encoder gets `--encoder-radius` (local attention; 0 = each latent sees only its own patch); default stays global for old runs | First runs: with global attention every patch latent carried a scrambled copy of the agent's position (SIGReg 2.5, walls dropped; §13 check 5) |
 | Grid world model trains with rematerialisation (`--remat`, default on): encoder and each imagined step recompute activations in the backward pass | Full settings (32 episodes × 17 frames, K = 4, 4 blocks) needed 7.8 GiB of temporaries (measured from the compiled step) and ran out of memory on the 8 GB GPU; with remat 2.5 GiB. The world model's K-step rollout was the bulk (4 GiB), not SIGReg |
+| Grid planning: the distance head embeds the H imagined grids one step at a time (`lax.map` over the horizon, `GridDistanceHead.sequential`) | Embedding all of them at once needed 21.5 GiB at H = 16 (8 episodes × 256 candidates × 16 grids through a transformer; measured from the compiled episode); sequential: 2.0 GiB at H = 16, 2.7 GiB at H = 64. Same numbers, different schedule |
 
 ## Open
 
