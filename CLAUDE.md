@@ -146,4 +146,6 @@ uv run python scripts/viz/watch_latent_planner.py experiments/<run>  # watch ima
 - Diagnostics built: `grid_planning.py --modes true_head probe_steps` (true dynamics + learned head; learned dynamics + true steps via a patch position probe, 0.07 steps error).
 - P3 rotation generators don't commute in any of 31 runs (`experiments/2026-11-25-p3-commute`); post-hoc angle form loses about half the rotation's benefit.
 - Hierarchy draft: theory-notes §15 (low level = grid-P3 + local head; top level must sample reachable subgoals; levels mix by rotations, not convex blending; `scripts/checks/s15_stream_mixing.py`). Papers: ID-WM, HWM, Hi-LeWM, cmHC in `docs/papers/`.
-- **Next:** paired H 16 reruns + diagnostics (laptop; commands in the 2026-11-25 session); seeds on the Spark; then decide the hierarchy's first level.
+- Factorial at H 16 (same 128 episodes): learned dyn + head 0.41, learned dyn + true steps 0.48, true dyn + head 0.68 (oracle 0.66): imagination is the bigger bottleneck. Paired P3 vs P0 at H 16: 14 vs 5, p = 0.064.
+- Hierarchy v1 built (theory-notes §15 implementation): `scripts/hier_train.py`, `scripts/hier_planning.py`, `planning/hierarchical.py`, `models/hierarchy.py`; tests in `tests/models/test_hierarchy.py`.
+- **Next:** train the top level (free and vp), plan with it, paired against the flat runs; seeds on the Spark.
