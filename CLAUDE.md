@@ -143,4 +143,7 @@ uv run python scripts/viz/watch_latent_planner.py experiments/<run>  # watch ima
 - DGX Spark set up (docs/spark.md): `scripts/queue_spark.sh` runs the four seed runs in parallel and publishes results/weights to GitHub. The repo needs a GitHub remote first.
 - Grid-P3 planning (own head): H 16 0.477 vs grid-P0 0.406 (+0.07, ≈ 1.1 SE, suggestive); 16–32-step goals 0.27 vs 0.16; H 32 0.461 (`experiments/2026-11-24-grid-planning-11`). Planning now saves per-episode outcomes.
 - Grid planning by horizon (replan every 4): P0 0.41 / 0.43 / 0.42, P3 0.48 / 0.46 / 0.41 at H 16 / 32 / 64; oracle 0.66 / 0.73 / 0.82. Paired H 64: McNemar p = 1.0. P3's edge shrinks with horizon (against H3); neither learned model uses longer look-ahead (theory-notes §14).
-- **Next:** paired H 16 reruns (laptop); seeds on the Spark.
+- Diagnostics built: `grid_planning.py --modes true_head probe_steps` (true dynamics + learned head; learned dynamics + true steps via a patch position probe, 0.07 steps error).
+- P3 rotation generators don't commute in any of 31 runs (`experiments/2026-11-25-p3-commute`); post-hoc angle form loses about half the rotation's benefit.
+- Hierarchy draft: theory-notes §15 (low level = grid-P3 + local head; top level must sample reachable subgoals; levels mix by rotations, not convex blending; `scripts/checks/s15_stream_mixing.py`). Papers: ID-WM, HWM, Hi-LeWM, cmHC in `docs/papers/`.
+- **Next:** paired H 16 reruns + diagnostics (laptop; commands in the 2026-11-25 session); seeds on the Spark; then decide the hierarchy's first level.
