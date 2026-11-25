@@ -4,6 +4,15 @@
     uv run python scripts/grid_planning.py <grid-wm run> --head <earlier folder> # reuse its head, plan only
     uv run python scripts/grid_planning.py <grid-wm run> --horizons 16 32 64 --modes distance latent
 
+Diagnostics (which component limits planning? docs/long-horizon-failures.md §2), with an earlier head:
+
+    uv run python scripts/grid_planning.py <grid-wm run> --head <folder> --modes true_head probe_steps --no-oracle
+
+  true_head    TRUE dynamics + the LEARNED head (φ of true positions, from rendered frames of the episode's maze)
+  probe_steps  LEARNED dynamics + the TRUE step distance (imagined latents -> position by a patch probe fitted
+               on training mazes -> BFS steps to the goal on the episode's maze). The probe's own error is
+               reported (held-out real latents and imagined ones) so its noise can be told apart from the model's.
+
 1. Distance head (theory-notes §11) on the frozen grid latents: φ = small transformer over the 64
    patch latents, mean-pooled, MLP; d = ‖φ(x) − φ(y)‖. Trained as avenue A: d ≤ 1 on observed steps
    (dual ascent on μ), random pairs within an episode pushed apart. No layout conditioning: the
@@ -11,7 +20,7 @@
 2. Head check on held-out mazes: Spearman ρ between d and the true step count (BFS) for random
    pairs within an episode.
 3. MPC with PlanningSuite, exactly as scripts/m4_planning.py (same episodes: seed 1, held-out
-   bank maze_seed = 1, goals "any", T = 100, CEM 256 / 32 / 5, replan every step), with the
+   bank maze_seed = 1, goals "any", T = 100, CEM 256 / 32 / 5, replan every --replan-every steps), with the
    grid model behind a thin adapter (.encoder -> flattened grid, .predictor -> μ of the dynamics).
    The true-dynamics oracle runs on the same episodes. Earlier best on these episodes (whole-frame
    models + layout heads): P0 0.41–0.45, P3 + innovation 0.45–0.49; oracle 0.74 / 0.82 / 0.84
@@ -72,7 +81,9 @@ class Args:
     check_every: int = 0  # > 0: run the whole-maze head test every this many steps (logged)
     # planning (as scripts/m4_planning.py)
     horizons: tuple[int, ...] = (16, 32, 64)
-    modes: tuple[str, ...] = ("distance",)
+    modes: tuple[str, ...] = ("distance",)  # also: latent, true_head, probe_steps (diagnostics)
+    probe_episodes: int = 64  # probe_steps: training-maze episodes for the position probe
+    probe_steps: int = 4000  # probe_steps: Adam steps for the patch position probe
     oracle: bool = True
     check_only: bool = False  # train / load the head, run the head checks, stop (no planning)
     episodes: int = 128
@@ -368,6 +379,71 @@ def check_head_maze(wm, head, params, n_mazes: int = 3, goals: int = 4, starts: 
 
 # ---------------------------------------------------------------- planning cells
 
+def fit_position_probe(wm, p_train, p_test, args: Args, T: int = 64, imag_k: int = 8) -> tuple[dict, dict]:
+    """Patch soft-argmax probe, grid latents -> agent position (planning.latent.decode_patch_positions),
+    fitted on training mazes (ground truth: an evaluation-only diagnostic, like m4's 'probe' oracle).
+    A linear probe was too coarse on grid latents (held-out error 1.8 steps at best vs 0.06 for this one,
+    2026-11-25). Reports the error in env steps on held-out real latents and on imagined ones (k
+    open-loop steps with the true actions)."""
+    import optax as ox
+
+    from third_brain.planning.latent import decode_patch_positions
+
+    enc = nnx.jit(lambda e, x: FlatEncoder(e)(x.astype(jnp.float32) / 255.0))
+
+    def encoded(params, key, n):
+        obs, act, gt = rollout_batch(key, params, default_policy(params), T, n)
+        z = np.stack([np.asarray(enc(wm.encoder, obs[i])) for i in range(n)])  # (n, T+1, P·D)
+        return z, np.asarray(act), np.asarray(gt.agent_pos)
+
+    zs, ps = [], []
+    for i in range(0, args.probe_episodes, 8):
+        z, _, p = encoded(p_train, jax.random.key(30_000 + i), 8)
+        zs.append(z.reshape(-1, z.shape[-1]))
+        ps.append(p.reshape(-1, 2))
+    Z, Y = jnp.asarray(np.concatenate(zs)), jnp.asarray(np.concatenate(ps))  # (N, P·D), (N, 2)
+    P, D = wm.encoder.n_patches, wm.encoder.latent_dim
+    g = int(round(P ** 0.5))
+    rc = np.stack(np.meshgrid(np.arange(g), np.arange(g), indexing="ij"), -1).reshape(-1, 2)  # patch (row, col)
+    centre = np.stack([(rc[:, 1] + 0.5) / g, 1 - (rc[:, 0] + 0.5) / g], -1).astype(np.float32)  # row 0 = top
+    k1, k2 = jax.random.split(jax.random.key(args.head_seed + 7))
+    probe = {"centre": jnp.asarray(centre), "half": jnp.float32(0.5 / g),
+             "h1": 0.1 * jax.random.normal(k1, (D, 64)), "b1": jnp.zeros(64),
+             "h2": 0.1 * jax.random.normal(k2, (64, 3)), "b2": jnp.zeros(3)}
+    trainable = ("h1", "b1", "h2", "b2")
+    opt = ox.adam(3e-3)
+    th = {k: probe[k] for k in trainable}
+    st = opt.init(th)
+
+    @jax.jit
+    def step(th, st, key):
+        i = jax.random.choice(key, len(Z), (256,), replace=False)
+        loss = lambda t: jnp.mean(jnp.sum((decode_patch_positions(Z[i], {**probe, **t}) - Y[i]) ** 2, -1))  # noqa: E731
+        l, gr = jax.value_and_grad(loss)(th)
+        u, st = opt.update(gr, st)
+        return ox.apply_updates(th, u), st, l
+
+    key = jax.random.key(args.head_seed + 8)
+    for _ in range(args.probe_steps):
+        key, k = jax.random.split(key)
+        th, st, _ = step(th, st, k)
+    probe = {**probe, **th}
+
+    z, act, p = encoded(p_test, jax.random.key(31_000), 16)
+    dec = jax.jit(lambda x: decode_patch_positions(x, probe))
+    step_len = p_test.v_max * p_test.dt
+    err = lambda a, b: float(np.linalg.norm(np.asarray(a) - b, axis=-1).mean() / step_len)  # noqa: E731
+    stats = {"probe_err_real_steps": err(dec(jnp.asarray(z.reshape(-1, z.shape[-1]))), p.reshape(-1, 2))}
+    ad, pred = GridAdapter(wm), nnx.jit(lambda m, zz, aa: m.predictor(zz, aa))
+    starts = np.arange(0, T - imag_k, 8)
+    zi = jnp.asarray(z[:, starts].reshape(-1, z.shape[-1]))
+    for k in range(imag_k):
+        zi = pred(ad, zi, jnp.asarray(act[:, starts + k].reshape(-1, 2)))
+        if k + 1 in (1, imag_k):
+            stats[f"probe_err_imagined_k{k + 1}_steps"] = err(dec(zi), p[:, starts + k + 1].reshape(-1, 2))
+    return probe, stats
+
+
 def episode_keys(args: Args) -> jax.Array:
     """The episode keys scripts/m4_planning.py uses (groups of `group`, each from fold_in(seed, start))."""
     ks = [jax.random.split(jax.random.fold_in(jax.random.key(args.seed), i), min(args.group, args.episodes - i))
@@ -375,11 +451,11 @@ def episode_keys(args: Args) -> jax.Array:
     return jnp.concatenate(ks)
 
 
-def run_cell(suite, mode, args: Args, params, label: str = "") -> dict:
+def run_cell(suite, mode, args: Args, params, label: str = "", probe=None) -> dict:
     keys = episode_keys(args)
     chunks, t0 = [], time.perf_counter()
     for i in range(0, len(keys), args.chunk):
-        o = suite.run_keys(mode, keys[i:i + args.chunk])
+        o = suite.run_keys(mode, keys[i:i + args.chunk], probe if mode == "probe_steps" else None)
         chunks.append(jax.tree.map(np.asarray, o))
         done = min(i + args.chunk, len(keys))
         el = time.perf_counter() - t0
@@ -435,6 +511,15 @@ def main(args: Args) -> pathlib.Path:
           f"{hrow['greedy_head']:.2f} (straight line {hrow['greedy_straight_line']:.2f}, n = {hrow['greedy_n']})", flush=True)
     if args.check_only:
         return out
+    unknown = set(args.modes) - {"distance", "latent", "true", "true_head", "probe_steps"}
+    if unknown:
+        raise SystemExit(f"unknown modes {sorted(unknown)}")
+    probe, prow = None, {}
+    if "probe_steps" in args.modes:
+        probe, prow = fit_position_probe(wm, p_train, p_test, args)
+        log({"kind": "probe_check", **prow})
+        print(f"position probe: held-out error {prow['probe_err_real_steps']:.2f} steps on real latents, {prow['probe_err_imagined_k1_steps']:.2f} / {prow['probe_err_imagined_k8_steps']:.2f} on "
+              "imagined (k = 1 / 8)", flush=True)
 
     plan_params = dataclasses.replace(p_test, goal_mode=args.goal_mode)
     head.sequential = isinstance(head, GridDistanceHead)
@@ -443,23 +528,26 @@ def main(args: Args) -> pathlib.Path:
     for H in args.horizons:
         cem = CEMConfig(horizon=H, n_samples=args.n_samples, n_elites=args.n_elites, n_iters=args.n_iters)
         suite = PlanningSuite(adapter, plan_params, cem, episode_len=args.episode_len, replan_every=args.replan_every,
-                              distance_head=head if "distance" in args.modes else None)
+                              distance_head=head if {"distance", "true_head"} & set(args.modes) else None)
         for mode in ((*args.modes, "true") if args.oracle else args.modes):
             t0 = time.perf_counter()
-            r = run_cell(suite, mode, args, plan_params, label=f"H={H} {mode}")
+            r = run_cell(suite, mode, args, plan_params, label=f"H={H} {mode}", probe=probe)
             row = {"kind": "plan", "model": "true" if mode == "true" else "grid", "mode": mode, "H": H, **r,
+                   "dynamics": "true" if mode in ("true", "true_head") else "learned",
+                   "cost": {"true": "straight line", "true_head": "learned head", "probe_steps": "true steps",
+                            "distance": "learned head", "latent": "latent distance"}[mode],
                    "seconds": time.perf_counter() - t0}
             rows.append(row)
             log(row)
             print(f"H={H:3d} {mode:9s} success {r['success']:.3f}  final {r['final_dist']:.3f}  "
                   f"by true steps {r['success_by_true_steps']}  ({row['seconds']:.0f}s)", flush=True)
     log_f.close()
-    write_readme(out, args, hrow, rows)
+    write_readme(out, args, hrow, rows, prow)
     print(f"-> {out}")
     return out
 
 
-def write_readme(out, args, hrow, rows):
+def write_readme(out, args, hrow, rows, prow=None):
     bins = list(rows[0]["success_by_true_steps"]) if rows else []
     fmt = lambda v: "–" if v is None else f"{v:.2f}"  # noqa: E731
     table = "\n".join(f"| {r['H']} | {r['mode']} | {r['success']:.3f} | {r['final_dist']:.3f} | "
@@ -474,6 +562,12 @@ def write_readme(out, args, hrow, rows):
         "on them, learned planning closes most of the gap to the true-dynamics oracle (earlier learned best "
         "0.45–0.49 vs oracle 0.74–0.84).\n\n| H | mode | success | final distance | " +
         " | ".join(f"true steps {b}" for b in bins) + " |\n|---|---|---|---|" + "---|" * len(bins) + "\n" + table +
+        ("\n\nModes: distance = learned dynamics + learned head; true = true dynamics + straight line (oracle); "
+         "true_head = true dynamics + learned head; probe_steps = learned dynamics + true step distance via a patch "
+         "position probe." if {"true_head", "probe_steps"} & set(args.modes) else "") +
+        (f"\n\nPosition probe (probe_steps, patch soft-argmax): held-out error "
+         f"{prow['probe_err_real_steps']:.2f} steps on real latents, {prow['probe_err_imagined_k1_steps']:.2f} / "
+         f"{prow['probe_err_imagined_k8_steps']:.2f} on imagined latents (k = 1 / 8)." if prow else "") +
         "\n\n**Conclusion:** (to fill in)\n")
 
 

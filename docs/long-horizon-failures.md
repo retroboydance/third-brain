@@ -117,6 +117,8 @@ The cleanest diagnostic is a factorial: swap one component for the truth at a ti
 - *True dynamics + learned head* tells us how much of the gap is the head (F4/F6).
 - *Learned dynamics + true BFS cost* (decode the agent position from imagined latents, look up the true step distance) tells us how much is imagination (F1–F3). Our decoder already exists.
 
+Both cells are flags on `scripts/grid_planning.py`: `--modes true_head probe_steps` (true dynamics + learned head; learned dynamics + true step distance through a patch position probe, held-out error 0.07 steps).
+
 What we can already say: search (F5) is not limiting at H ≤ 64 (the oracle rises). Representation (F7) and cost (F4) gave the gains so far. Norm-preserving transitions (P3, aimed at F2) didn't help at long H. The two missing cells will say whether imagination or cost is next.
 
 ---
