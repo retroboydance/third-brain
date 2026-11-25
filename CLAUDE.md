@@ -17,6 +17,7 @@ The model lives in a small custom 2D environment ("key and door") with a known g
 | `docs/decisions.md` | Decision log — check before changing stack, layout or conventions |
 | `docs/planning.md` | CEM and MPPI: structure, derivations, tuning, MPC loop |
 | `docs/references.md` | Papers and books |
+| `docs/long-horizon-failures.md` | Why long-horizon planning fails: failure taxonomy (F1–F10), our evidence, ranked approaches |
 
 ## Stack
 
