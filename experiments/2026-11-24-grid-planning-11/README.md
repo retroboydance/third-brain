@@ -2,7 +2,7 @@
 
 World model: `experiments/2026-11-24-grid-wm-local0-vp-per_position-K4-s0`. Head: trained here; held-out ρ(d, true steps) = 0.866 (480 pairs).
 
-Episodes as `scripts/m4_planning.py`: 128 held-out mazes (maze_seed 1), seed 1, goals 'any', T = 100, CEM 256/32/5, replan every step.
+Episodes as `scripts/m4_planning.py`: 128 held-out mazes (maze_seed 1), seed 1, goals 'any', T = 100, CEM 256/32/5, replan every 4 steps.
 
 **Hypothesis:** with walls in the latents and a step-distance cost on them, learned planning closes most of the gap to the true-dynamics oracle (earlier learned best 0.45–0.49 vs oracle 0.74–0.84).
 

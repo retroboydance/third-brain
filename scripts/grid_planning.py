@@ -470,7 +470,7 @@ def write_readme(out, args, hrow, rows):
         f"held-out ρ(d, true steps) = {hrow['head_rho_heldout']:.3f} ({hrow['head_pairs']} pairs).\n\n"
         f"Episodes as `scripts/m4_planning.py`: {args.episodes} held-out mazes (maze_seed {args.maze_seed}), seed "
         f"{args.seed}, goals '{args.goal_mode}', T = {args.episode_len}, CEM {args.n_samples}/{args.n_elites}/"
-        f"{args.n_iters}, replan every step.\n\n**Hypothesis:** with walls in the latents and a step-distance cost "
+        f"{args.n_iters}, replan every {args.replan_every} step(s).\n\n**Hypothesis:** with walls in the latents and a step-distance cost "
         "on them, learned planning closes most of the gap to the true-dynamics oracle (earlier learned best "
         "0.45–0.49 vs oracle 0.74–0.84).\n\n| H | mode | success | final distance | " +
         " | ".join(f"true steps {b}" for b in bins) + " |\n|---|---|---|---|" + "---|" * len(bins) + "\n" + table +

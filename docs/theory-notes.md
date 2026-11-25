@@ -369,3 +369,16 @@ with g_p and β_p from the same transformer as P0 (whole grid + action). β_p is
 *What would falsify it.* Grid-P3's collapse ratios no closer to 1 than P0's, or worse position error, wall crossings or planning, across seeds.
 
 **Step 3 (planning, 2026-11-24).** Held-out mazes, H = 16, replanning every 4 steps, same 128 episodes as all earlier procedural runs. Grid world model + distance head: 0.26 with heads trained on 33-frame clips (whole-maze ρ 0.16–0.18: local distances only); **0.41** with an MLP head trained on 256-step episodes for 20k steps (whole-maze ρ 0.81). Goals 16–32 steps away: 0.00 → 0.16 (oracle 0.44). Oracle (true dynamics, straight-line cost) 0.66. `experiments/2026-11-24-grid-planning-9`.
+
+**Grid-P3 vs grid-P0, planning across horizons (2026-11-25, seed 0, each model with its own MLP head).** Same 128 held-out episodes, replanning every 4 steps:
+
+| | H = 16 | H = 32 | H = 64 |
+|---|---|---|---|
+| grid-P0 | 0.406 | 0.430 | 0.422 |
+| grid-P3 | 0.477 | 0.461 | 0.414 |
+| oracle (true dynamics, straight line) | 0.66 | 0.73 | 0.82 |
+
+At H = 64, paired per-episode outcomes: both reached 41, only P0 13, only P3 12, neither 62; exact McNemar p = 1.0. H 16 / 32 are unpaired (difference +0.07 / +0.03, ≈ 1.1 / 0.5 SE).
+
+*Reading.* (1) P3's lead **shrinks** with horizon, the opposite of what this section's argument predicts: if keeping the motion at full size mattered, it should matter most for long rollouts. (2) Neither learned planner uses a longer look-ahead (flat at ≈ 0.42), while the oracle climbs: long-rollout imagination and/or the cost on imagined grids is the limit, not the search. (3) With the imagination results (contraction at k = 16 0.91 vs 0.89, first-step averaging unchanged), this is evidence *against* the falsification criterion above for planning: on one seed, the VP transition does not improve long-horizon planning. The project's planning gains so far come from representation (local encoder, per-position SIGReg) and the cost (long-range head). Status unchanged until seeds: **conjecture, currently unsupported**. Same shape as the whole-frame serpentine mazes (ahead at H 16–32, behind at 64).
+

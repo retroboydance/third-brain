@@ -199,21 +199,29 @@ def main(args: Args) -> None:
 
 
 def draw_longest(args: Args, tasks, eps) -> None:
-    """One big panel per entry: its successful episode with the longest shortest-route; the same maze for all
-    entries when one maze was solved by all of them (the longest such)."""
+    """All entries on ONE maze: the longest maze (by shortest route) solved by at least half of the entries,
+    else by at least one. Entries that fail it are shown failing, so the panels compare like for like.
+    Four entries are drawn 2 × 2 (rows: first and second pair of --names), otherwise in one row."""
     names = args.names
-    won = {nm: [i for i in range(len(tasks)) if (nm, i) in eps and eps[(nm, i)]["reached"]] for nm in names}
-    common = set.intersection(*(set(v) for v in won.values())) if all(won.values()) else set()
-    if common:
-        pick = {nm: max(common, key=lambda i: tasks[i]["steps"]) for nm in names}
-    else:
-        pick = {nm: (max(v, key=lambda i: tasks[i]["steps"]) if v else None) for nm, v in won.items()}
+    solved = {i: sum(1 for nm in names if (nm, i) in eps and eps[(nm, i)]["reached"]) for i in range(len(tasks))}
+    best = None
+    for need in (max(1, (len(names) + 1) // 2), 1):
+        cand = [i for i, k in solved.items() if k >= need]
+        if cand:
+            best = max(cand, key=lambda i: (tasks[i]["steps"], solved[i]))
+            break
+    if best is None:
+        print("no successes to draw")
+        return
+    pick = {nm: best for nm in names}
     used = [eps[(nm, i)] for nm, i in pick.items() if i is not None]
     if not used:
         print("no successes to draw")
         return
     T = max(e["steps"] for e in used) + 3 * args.fps
-    fig, axes = plt.subplots(1, len(names), figsize=(4.6 * len(names), 5.2), dpi=100, squeeze=False)
+    nr, nc = (2, 2) if len(names) == 4 else (1, len(names))
+    fig, axes = plt.subplots(nr, nc, figsize=(4.6 * nc, 5.0 * nr + 0.3), dpi=100, squeeze=False)
+    axes = axes.reshape(1, -1)
     fig.text(0.5, 0.015, "★ goal · blue: path so far · red dashes: the route it imagines right now · a maze it has never "
              "seen", ha="center", fontsize=9, color="#444")
 
@@ -224,15 +232,16 @@ def draw_longest(args: Args, tasks, eps) -> None:
                 ax.cla(), ax.axis("off")
                 ax.set_title(f"{nm}: no success", fontsize=10)
                 continue
-            draw(ax, tasks[i], eps[(nm, i)], t, f"{nm}\nshortest possible route: {tasks[i]['steps']} steps")
+            draw(ax, tasks[i], eps[(nm, i)], t, nm)
+        fig.suptitle(f"The same unseen maze for all: shortest possible route {tasks[best]['steps']} steps", fontsize=11)
 
-    fig.subplots_adjust(left=0.02, right=0.98, top=0.88, bottom=0.07, wspace=0.08)
+    fig.subplots_adjust(left=0.02, right=0.98, top=0.9 if nr == 2 else 0.84, bottom=0.05, wspace=0.08, hspace=0.25)
     FuncAnimation(fig, frame, frames=T).save(args.out / "longest.gif", writer=PillowWriter(fps=args.fps))
     frame(T - 1)
     fig.savefig(args.out / "longest.png", dpi=100)
     plt.close(fig)
-    lines = "\n".join(f"- {nm}: maze {pick[nm] + 1}, shortest route {tasks[pick[nm]]['steps']}, reached in "
-                       f"{eps[(nm, pick[nm])]['steps']} steps" if pick[nm] is not None else f"- {nm}: no success"
+    lines = "\n".join(f"- {nm}: maze {best + 1} (shortest route {tasks[best]['steps']}): "
+                       + (f"reached in {eps[(nm, best)]['steps']} steps" if eps[(nm, best)]["reached"] else "not reached")
                        for nm in names)
     table = "\n".join(f"| {nm} | " + " | ".join(("✓ " + str(eps[(nm, i)]["steps"]) if eps[(nm, i)]["reached"] else "✗")
                                               if (nm, i) in eps else "–" for i in range(len(tasks))) + " |" for nm in names)

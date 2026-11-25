@@ -141,4 +141,5 @@ uv run python scripts/viz/watch_latent_planner.py experiments/<run>  # watch ima
 - Grid-P3 seed 0: tied with grid-P0, small long-rollout edges (latent err k32 0.365 vs 0.400, motion contraction k16 0.91 vs 0.89); 1-step averaging unchanged (0.70 vs 0.67).
 - DGX Spark set up (docs/spark.md): `scripts/queue_spark.sh` runs the four seed runs in parallel and publishes results/weights to GitHub. The repo needs a GitHub remote first.
 - Grid-P3 planning (own head): H 16 0.477 vs grid-P0 0.406 (+0.07, ≈ 1.1 SE, suggestive); 16–32-step goals 0.27 vs 0.16; H 32 0.461 (`experiments/2026-11-24-grid-planning-11`). Planning now saves per-episode outcomes.
-- **Next:** reruns at H 16 for paired outcomes + grid-P0 at H 32 with oracle (laptop); seeds on the Spark.
+- Grid planning by horizon (replan every 4): P0 0.41 / 0.43 / 0.42, P3 0.48 / 0.46 / 0.41 at H 16 / 32 / 64; oracle 0.66 / 0.73 / 0.82. Paired H 64: McNemar p = 1.0. P3's edge shrinks with horizon (against H3); neither learned model uses longer look-ahead (theory-notes §14).
+- **Next:** paired H 16 reruns (laptop); seeds on the Spark.
