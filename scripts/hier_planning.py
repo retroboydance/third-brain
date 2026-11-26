@@ -60,6 +60,9 @@ class Args:
     near_goal: float = 12.0
     subgoal_index: int = 0
     hi_space: str = "actions"  # top-level search: "actions" (action chunks, encoded; default) or "codes" (first runs)
+    warm_from_top: bool = False  # low level starts from the top plan's actions (tracking; hi_space actions)
+    track: float = 0.0  # λ: penalty λ · mean ‖a − a_top‖² for deviating from the top plan's actions
+    no_goal_pull: bool = False  # drop the w_goal term while the top level is active
     conf_weight: bool = False  # weight the subgoal by the top level's confidence (1/σ²-style, see HierConfig)
     var_ref: float | None = None  # None: median v on real action chunks of held-out mazes (estimated here)
     var_topk: int = 4
@@ -132,7 +135,7 @@ def main(a: Args) -> pathlib.Path:
             CEMConfig(horizon=a.hi_horizon, action_dim=top.macro_dim, n_samples=a.n_samples, n_elites=a.n_elites,
                       n_iters=a.n_iters, action_low=-a.code_bound, action_high=a.code_bound, init_std=a.hi_init_std,
                       noise_corr=0.0)),
-        hi_space=a.hi_space,
+        hi_space=a.hi_space, warm_from_top=a.warm_from_top, track=a.track, no_goal_pull=a.no_goal_pull,
         replan_every=a.replan_every, hi_every=a.hi_every, w_goal=a.w_goal, code_tau=a.code_tau,
         code_alpha=a.code_alpha, near_goal=a.near_goal, subgoal_index=a.subgoal_index, conf_weight=a.conf_weight,
         var_ref=(a.var_ref if a.var_ref is not None else estimate_var_ref(wm, top, p_test, a.var_topk)),
@@ -176,6 +179,7 @@ def main(a: Args) -> pathlib.Path:
            "subgoal_in_wall_low_var": float(in_wall[use][~hi_v].mean()),
            "subgoal_in_wall_high_var": float(in_wall[use][hi_v].mean()),
            "w_sub_mean": float(o["w_sub"][use].mean()), "var_ref": cfg.var_ref,
+           "wall_push_rate": gp.wall_push_rate(o["pos"], o["walls"], o["success"], p_test),
            "subgoal_in_wall": float(in_wall[use].mean()), "bypass_rate": float(o["bypass"][~reached_before].mean()),
            **pst}
     row = {"kind": "plan", "mode": "hier", "H_lo": a.lo_horizon, "H_hi": a.hi_horizon, "stride": top.stride,
@@ -206,7 +210,13 @@ def main(a: Args) -> pathlib.Path:
         f"agent on average, {100 * sub['subgoal_in_wall']:.1f}% inside a wall ({100 * sub['subgoal_in_wall_low_var']:.1f}% of "
         f"the more confident half, {100 * sub['subgoal_in_wall_high_var']:.1f}% of the less confident half; confidence "
         f"weighting {'on' if a.conf_weight else 'off'}, mean w_sub {sub['w_sub_mean']:.2f}); top level bypassed (goal near) in "
-        f"{100 * sub['bypass_rate']:.0f}% of top-level plans.\n\n**Conclusion:** (to fill in)\n")
+        f"{100 * sub['bypass_rate']:.0f}% of top-level plans. Wall pushing (touching a wall, barely moving): "
+        f"{100 * sub['wall_push_rate']:.1f}% of steps before success. Tracking the top plan: warm start "
+        f"{a.warm_from_top}, λ = {a.track}, goal pull {'off' if a.no_goal_pull else 'on'} while the top level is active."
+        "\n\n**Conclusion:** (to fill in)\n")
+    print(f"wall pushing: {100 * sub['wall_push_rate']:.1f}% of steps before success; tracking: warm start "
+          f"{a.warm_from_top}, λ = {a.track}, goal pull {'off' if a.no_goal_pull else 'on'} while the top level is active",
+          flush=True)
     print(f"hier success {row['success']:.3f}  final {row['final_dist']:.3f}  by true steps {by}  "
           f"subgoals: {sub['subgoal_dist_steps']:.1f} steps away, {100 * sub['subgoal_in_wall']:.1f}% in walls "
           f"(confident half {100 * sub['subgoal_in_wall_low_var']:.1f}%, doubtful half "

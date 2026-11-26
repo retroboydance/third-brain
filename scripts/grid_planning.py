@@ -448,6 +448,19 @@ def fit_position_probe(wm, p_train, p_test, args: Args, T: int = 64, imag_k: int
 _FAR_KEYS: dict = {}
 
 
+def wall_push_rate(pos: np.ndarray, walls: np.ndarray, success: np.ndarray, params) -> float:
+    """Share of steps (before the goal is reached) on which the agent touches a wall and barely moves
+    (< ¼ of a full step): pushing into a wall, e.g. cutting a corner. pos (E, T+1, 2), walls (E, S, 4),
+    success (E, T). Ground truth: evaluation only."""
+    from third_brain.env.dynamics import overlaps_wall
+    step = params.v_max * params.dt
+    moved = np.linalg.norm(pos[:, 1:] - pos[:, :-1], axis=-1)  # (E, T)
+    touch = np.asarray(jax.vmap(jax.vmap(lambda p, w: overlaps_wall(p, w, params.r_agent + 0.005), in_axes=(0, None)))(
+        jnp.asarray(pos[:, 1:]), jnp.asarray(walls)))  # (E, T)
+    before = np.cumsum(success, axis=1) == 0  # steps before the first success
+    return float(((moved < 0.25 * step) & touch & before).sum() / max(before.sum(), 1))
+
+
 def episode_keys(args: Args, params=None) -> jax.Array:
     """The episode keys scripts/m4_planning.py uses (groups of `group`, each from fold_in(seed, start)).
 
@@ -500,7 +513,8 @@ def run_cell(suite, mode, args: Args, params, label: str = "", probe=None) -> di
     steps = m4.true_steps(params, o["pos"][:, 0], o["goal"], walls=o.get("walls"))
     by_steps = {f"{lo}-{hi}": float(r[(steps >= lo) & (steps < hi)].mean()) if ((steps >= lo) & (steps < hi)).any()
                 else None for lo, hi in m4.STEP_BINS}
-    return {"success": float(r.mean()), "final_dist": float(s["final_dist"].mean()),
+    push = wall_push_rate(o["pos"], o["walls"], o["success"], params) if params.maze_masks else None
+    return {"success": float(r.mean()), "final_dist": float(s["final_dist"].mean()), "wall_push_rate": push,
             "success_by_true_steps": by_steps, "mean_true_steps": float(steps.mean()),
             "reached": r.astype(int).tolist(), "true_steps": np.asarray(steps).tolist()}  # per episode: paired tests
 

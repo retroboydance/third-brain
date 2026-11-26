@@ -117,3 +117,38 @@ def test_hier_suite_action_space():
     import pytest
     with pytest.raises(ValueError):
         HierSuite(wm, top, Head(), params, HierConfig(lo=cfg.lo, hi=CEMConfig(horizon=3)), episode_len=8)  # not a multiple of Δ
+
+
+def test_hier_suite_tracking():
+    """Tracking the top plan (warm start, λ penalty, no goal pull): runs, deterministic; refused in code space."""
+    import dataclasses
+    import pytest
+    from third_brain.models.distance import pair_distance
+    params = stage2(layout="procedural", maze_layouts=8, maze_seed=1)
+    wm = GridWorldModel(4, 8, 16, 1, 1, 2, encoder_radius=0, dynamics="free", rngs=nnx.Rngs(0))
+
+    class Head(nnx.Module):
+        def __init__(self):
+            self.l = nnx.Linear(64 * 4, 8, rngs=nnx.Rngs(3))
+
+        def __call__(self, z):
+            return self.l(z)
+
+        def distance(self, a, b):
+            return pair_distance(a, b)
+
+    top = _top()
+    base = HierConfig(lo=CEMConfig(horizon=4, n_samples=8, n_elites=2, n_iters=1),
+                      hi=CEMConfig(horizon=2 * top.stride, n_samples=8, n_elites=2, n_iters=1),
+                      replan_every=2, hi_every=2, near_goal=-1.0)  # top level always active
+    keys = jax.random.split(jax.random.key(5), 2)
+    o0 = HierSuite(wm, top, Head(), params, base, episode_len=8).run_keys(keys)
+    cfg = dataclasses.replace(base, warm_from_top=True, track=4.0, no_goal_pull=True)
+    s = HierSuite(wm, top, Head(), params, cfg, episode_len=8)
+    o1, o2 = s.run_keys(keys), s.run_keys(keys)
+    assert o1["pos"].shape == o0["pos"].shape == (2, 9, 2)
+    np.testing.assert_array_equal(np.asarray(o1["pos"]), np.asarray(o2["pos"]))
+    np.testing.assert_allclose(np.asarray(o1["pos"][:, 0]), np.asarray(o0["pos"][:, 0]))  # same episodes
+    with pytest.raises(ValueError):
+        HierSuite(wm, top, Head(), params, dataclasses.replace(cfg, hi_space="codes",
+                                                               hi=CEMConfig(horizon=2, action_dim=3)), episode_len=8)

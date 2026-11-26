@@ -55,6 +55,10 @@ class HierConfig:
     conf_weight: bool = False
     var_ref: float = 1.0  # typical v on real action chunks (scripts/hier_planning.py estimates it)
     var_topk: int = 4
+    # Tracking the top level's plan (hi_space "actions" only; all off = the original planner, bit for bit):
+    warm_from_top: bool = False  # start each low-level plan from the top plan's actions for those steps
+    track: float = 0.0  # λ: + λ · mean ‖a − a_top‖² in the low-level cost (follow the top level's timing)
+    no_goal_pull: bool = False  # w_goal = 0 while the top level is active (it already decides the route)
     record: bool = False  # also return the imagined routes (top: every jump; low: every chosen plan), for GIFs
 
 
@@ -66,6 +70,9 @@ class HierSuite:
             raise ValueError(f"cfg.hi.action_dim = {cfg.hi.action_dim} but the top level's codes have {top.macro_dim}")
         if cfg.hi_space == "actions" and (cfg.hi.action_dim != cfg.lo.action_dim or cfg.hi.horizon % top.stride):
             raise ValueError("hi_space 'actions': cfg.hi must plan primitive actions over a multiple of Δ steps")
+        tracking = cfg.warm_from_top or cfg.track > 0 or cfg.no_goal_pull
+        if tracking and cfg.hi_space != "actions":
+            raise ValueError("warm_from_top / track / no_goal_pull need hi_space 'actions' (the top plan's actions)")
         if cfg.hi_space not in ("actions", "codes"):
             raise ValueError(f"hi_space must be 'actions' or 'codes', got {cfg.hi_space!r}")
         if not 1 <= cfg.replan_every <= cfg.lo.horizon:
@@ -109,8 +116,12 @@ class HierSuite:
         def lo_cost(latents, actions, goal):
             h = nnx.merge(g_head, goal["head"])
             e = h(latents)  # (H, m)
+            if not tracking:  # static: the original cost
+                return (goal["w_sub"] * step_cost(h.distance(e, goal["phi_sub"])) +
+                        cfg.w_goal * step_cost(h.distance(e, goal["phi"])))
             return (goal["w_sub"] * step_cost(h.distance(e, goal["phi_sub"])) +
-                    cfg.w_goal * step_cost(h.distance(e, goal["phi"])))
+                    goal["w_goal"] * step_cost(h.distance(e, goal["phi"])) +
+                    goal["w_track"] * jnp.mean((actions - goal["ref"]) ** 2))
 
         def hi_cost(latents, plan, goal):
             h = nnx.merge(g_head, goal["head"])
@@ -133,16 +144,27 @@ class HierSuite:
                 return (env_state, encode(s_wm, obs)), (env_state.agent_pos, info["success"])
 
             def lo_block(carry, key):
-                env_state, z, lo_plan, phi_sub, w_sub = carry
+                env_state, z, lo_plan, phi_sub, w_sub = carry[:5]
+                if tracking:  # static
+                    key, j = key  # (key, index of this low-level plan within the top-level plan)
+                    top_plan, active = carry[5], carry[6]
+                    padded = jnp.concatenate([top_plan, jnp.zeros((cfg.lo.horizon, top_plan.shape[-1]))])
+                    ref = jax.lax.dynamic_slice(padded, (j * k, 0), (cfg.lo.horizon, top_plan.shape[-1]))  # (H_lo, A)
                 k_plan, k_steps = jax.random.split(key)
                 goal = {"phi_sub": phi_sub, "phi": phi_goal, "head": s_head, "w_sub": w_sub}
-                actions, _ = cem_plan(k_plan, cfg.lo, lo_rollout, lo_cost, models, z, goal, lo_plan)  # (H_lo, A)
+                init = lo_plan
+                if tracking:
+                    goal.update(ref=ref, w_track=jnp.where(active, cfg.track, 0.0),
+                                w_goal=jnp.where(active & cfg.no_goal_pull, 0.0, cfg.w_goal))
+                    if cfg.warm_from_top:
+                        init = jnp.where(active, ref, lo_plan)
+                actions, _ = cem_plan(k_plan, cfg.lo, lo_rollout, lo_cost, models, z, goal, init)  # (H_lo, A)
                 z_plan = z
                 (env_state, z), out = jax.lax.scan(act, (env_state, z), (actions[:k], jax.random.split(k_steps, k)))
                 lo_plan_next = jnp.concatenate([actions[k:], jnp.zeros_like(actions[:k])])
                 if cfg.record:  # static
                     out = (*out, lo_rollout(models, z_plan, actions))  # (H_lo, P·D): what it imagined when planning
-                return (env_state, z, lo_plan_next, phi_sub, w_sub), out
+                return (env_state, z, lo_plan_next, phi_sub, w_sub, *carry[5:]), out
 
             def hi_block(carry, key):
                 env_state, z, lo_plan, hi_plan = carry
@@ -161,8 +183,14 @@ class HierSuite:
                 phi_sub = jnp.where(bypass, phi_goal, embed(s_head, sub))
                 w_sub = (2 * cfg.var_ref / (cfg.var_ref + v)) if cfg.conf_weight else jnp.float32(1.0)
                 w_sub = jnp.where(bypass, 1.0, w_sub)
-                (env_state, z, lo_plan, _, _), lo_out = jax.lax.scan(
-                    lo_block, (env_state, z, lo_plan, phi_sub, w_sub), jax.random.split(k_lo, cfg.hi_every))
+                lo_keys = jax.random.split(k_lo, cfg.hi_every)
+                if tracking:  # static: hand the top plan (and whether the top level is active) to the low level
+                    lo_carry = (env_state, z, lo_plan, phi_sub, w_sub, plan, ~bypass)
+                    lo_xs = (lo_keys, jnp.arange(cfg.hi_every))
+                else:
+                    lo_carry, lo_xs = (env_state, z, lo_plan, phi_sub, w_sub), lo_keys
+                lo_res, lo_out = jax.lax.scan(lo_block, lo_carry, lo_xs)
+                env_state, z, lo_plan = lo_res[:3]
                 pos, succ = lo_out[0], lo_out[1]
                 rec = (traj, lo_out[2]) if cfg.record else ()
                 s = self.hi_shift
