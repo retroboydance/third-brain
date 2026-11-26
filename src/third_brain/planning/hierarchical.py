@@ -87,8 +87,8 @@ class HierSuite:
         self.hi_shift = env_steps_per_hi // top.stride  # whole jumps elapsed between top-level plans (warm start)
         g_wm, g_top, g_head = self.g_wm, self.g_top, self.g_head
         stride, actions_space = top.stride, cfg.hi_space == "actions"
-        if actions_space:
-            self.hi_shift = self.hi_shift * stride  # warm start shifts by actions, not jumps
+        if actions_space:  # warm start shifts by the actions actually executed (not truncated to whole jumps)
+            self.hi_shift = min(env_steps_per_hi, cfg.hi.horizon)
 
         def to_codes(s_top, plan):  # hi plan -> codes (H_hi, m)
             if not actions_space:

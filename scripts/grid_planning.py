@@ -405,6 +405,19 @@ def spearman(a, b):
     return float(np.corrcoef(ra, rb)[0, 1])
 
 
+def fmt2(x) -> str:
+    return "n/a" if x is None else f"{x:.2f}"
+
+
+_head_dist = nnx.jit(lambda h, a, b: h.distance(jnp.asarray(a), jnp.asarray(b)))
+
+
+def head_d(head, a, b) -> np.ndarray:
+    """d(a → b) through the head's own distance (ℓ2 for the vector heads; the maze metric for the prop head,
+    whose embeddings are locator logits + features, NOT a metric space: never take ℓ2 of them)."""
+    return np.asarray(_head_dist(head, a, b))
+
+
 def check_head(wm, head, params, n_ep: int = 32, per_ep: int = 16) -> dict:
     """ρ(d, true steps) on held-out mazes, pairs within an episode."""
     obs, _, gt = rollout_batch(jax.random.key(4242), params, default_policy(params), 64, n_ep)
@@ -414,7 +427,7 @@ def check_head(wm, head, params, n_ep: int = 32, per_ep: int = 16) -> dict:
     i, j = rng.integers(0, obs.shape[1], (2, n_ep, per_ep))
     e = np.asarray(nnx.jit(lambda h, x: h(x))(head, jnp.asarray(z)))  # (n, T+1, m)
     ep = np.arange(n_ep)[:, None]
-    d = np.linalg.norm(e[ep, i] - e[ep, j], axis=-1).reshape(-1)
+    d = head_d(head, e[ep, i], e[ep, j]).reshape(-1)
     pos = np.asarray(gt.agent_pos)
     walls = np.repeat(np.asarray(gt.walls[:, 0])[:, None], per_ep, 1).reshape(n_ep * per_ep, *gt.walls.shape[2:])
     steps = m4.true_steps(params, pos[ep, i].reshape(-1, 2), pos[ep, j].reshape(-1, 2), walls=walls)
@@ -438,8 +451,8 @@ def check_head_imagined(wm, head, params, n: int = 24, T: int = 32) -> dict:
     zi = np.stack(zi, 1)
     h = nnx.jit(lambda hh, x: hh(x))
     e_r, e_i = np.asarray(h(head, jnp.asarray(z))), np.asarray(h(head, jnp.asarray(zi)))
-    d_r = np.linalg.norm(e_r - e_r[:, -1:], axis=-1)
-    d_i = np.linalg.norm(e_i - e_r[:, -1:], axis=-1)
+    d_r = head_d(head, e_r, e_r[:, -1:])
+    d_i = head_d(head, e_i, e_r[:, -1:])
     pos, walls = np.asarray(gt.agent_pos), np.asarray(gt.walls[:, 0])
     steps = np.stack([m4.true_steps(params, pos[:, t], pos[:, -1], walls=walls) for t in range(T + 1)], 1)
     m = slice(1, T)
@@ -509,7 +522,7 @@ def check_head_maze(wm, head, params, n_mazes: int = 3, goals: int = 4, starts: 
             g = tuple(cells[gi])
             bfs = bfs_steps(free, off, can, g)
             d = np.full(free.shape, np.inf)
-            d[tuple(cells.T)] = np.linalg.norm(E - E[gi], axis=-1)
+            d[tuple(cells.T)] = head_d(head, E, E[gi])
             eu = np.full(free.shape, np.inf)
             eu[tuple(cells.T)] = np.linalg.norm(pos - pos[gi], axis=-1)
             b = bfs[tuple(cells.T)]
@@ -742,7 +755,7 @@ def main(args: Args) -> pathlib.Path:
           f"{hrow['greedy_head']:.2f} (straight line {hrow['greedy_straight_line']:.2f}, n = {hrow['greedy_n']})", flush=True)
     print("head d by true steps (held-out mazes): " + ", ".join(
         f"{b}: {v:.1f}" for b, v in zip(hrow["long_bins"], hrow["long_head_d"]) if v is not None) +
-        f"; ρ within 0–16 {hrow['long_rho_0_16']:.2f}, 16+ {hrow['long_rho_16plus']:.2f}", flush=True)
+        f"; ρ within 0–16 {fmt2(hrow['long_rho_0_16'])}, 16+ {fmt2(hrow['long_rho_16plus'])}", flush=True)
     if args.check_only:
         (out / "README.md").write_text(
             "# Distance head check (held-out mazes)\n\n"
@@ -753,7 +766,7 @@ def main(args: Args) -> pathlib.Path:
             f"{hrow['greedy_straight_line']:.2f}).\n\n| true steps | " + " | ".join(hrow["long_bins"]) + " |\n|---|"
             + "---|" * len(hrow["long_bins"]) + "\n| head d | " + " | ".join(
                 "–" if v is None else f"{v:.1f}" for v in hrow["long_head_d"]) + " |\n\n"
-            f"Spearman ρ within 0–16 steps {hrow['long_rho_0_16']:.2f}, 16+ steps {hrow['long_rho_16plus']:.2f}.\n\n"
+            f"Spearman ρ within 0–16 steps {fmt2(hrow['long_rho_0_16'])}, 16+ steps {fmt2(hrow['long_rho_16plus'])}.\n\n"
             "**Conclusion:** (to fill in)\n")
         return out
     unknown = set(args.modes) - {"distance", "latent", "true", "true_head", "probe_steps"}
