@@ -67,7 +67,7 @@ def test_hier_suite_runs_and_is_deterministic():
     cfg = HierConfig(lo=CEMConfig(horizon=4, n_samples=8, n_elites=2, n_iters=1),
                      hi=CEMConfig(horizon=2, action_dim=3, n_samples=8, n_elites=2, n_iters=1, action_low=-3.0,
                                   action_high=3.0, init_std=1.0, noise_corr=0.0),
-                     replan_every=2, hi_every=2)
+                     replan_every=2, hi_every=2, hi_space="codes")
     suite = HierSuite(wm, _top(), Head(), params, cfg, episode_len=8)
     keys = jax.random.split(jax.random.key(5), 2)
     o = suite.run_keys(keys)
@@ -86,3 +86,34 @@ def test_hier_suite_runs_and_is_deterministic():
     for i in range(2):  # same episodes as PlanningSuite: reset from the first half of the key
         st, _ = reset(jax.random.split(keys[i])[0], params)
         np.testing.assert_allclose(np.asarray(o["pos"][i, 0]), np.asarray(st.agent_pos))
+
+
+def test_hier_suite_action_space():
+    """Top-level search over action chunks (default): runs, deterministic, same episodes."""
+    params = stage2(layout="procedural", maze_layouts=8, maze_seed=1)
+    wm = GridWorldModel(4, 8, 16, 1, 1, 2, encoder_radius=0, dynamics="free", rngs=nnx.Rngs(0))
+    from third_brain.models.distance import pair_distance
+
+    class Head(nnx.Module):
+        def __init__(self):
+            self.l = nnx.Linear(64 * 4, 8, rngs=nnx.Rngs(3))
+
+        def __call__(self, z):
+            return self.l(z)
+
+        def distance(self, a, b):
+            return pair_distance(a, b)
+
+    top = _top()  # stride 2
+    cfg = HierConfig(lo=CEMConfig(horizon=4, n_samples=8, n_elites=2, n_iters=1),
+                     hi=CEMConfig(horizon=2 * top.stride, n_samples=8, n_elites=2, n_iters=1),
+                     replan_every=2, hi_every=2)
+    assert cfg.hi_space == "actions"
+    suite = HierSuite(wm, top, Head(), params, cfg, episode_len=8)
+    keys = jax.random.split(jax.random.key(5), 2)
+    o = suite.run_keys(keys)
+    assert o["pos"].shape == (2, 9, 2) and o["subgoals"].shape == (2, 2, 64 * 4)
+    np.testing.assert_array_equal(np.asarray(o["pos"]), np.asarray(suite.run_keys(keys)["pos"]))
+    import pytest
+    with pytest.raises(ValueError):
+        HierSuite(wm, top, Head(), params, HierConfig(lo=cfg.lo, hi=CEMConfig(horizon=3)), episode_len=8)  # not a multiple of Δ

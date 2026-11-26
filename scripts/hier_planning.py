@@ -59,6 +59,7 @@ class Args:
     hi_init_std: float = 1.0
     near_goal: float = 12.0
     subgoal_index: int = 0
+    hi_space: str = "actions"  # top-level search: "actions" (action chunks, encoded; default) or "codes" (first runs)
     conf_weight: bool = False  # weight the subgoal by the top level's confidence (1/σ²-style, see HierConfig)
     var_ref: float | None = None  # None: median v on real action chunks of held-out mazes (estimated here)
     var_topk: int = 4
@@ -126,9 +127,12 @@ def main(a: Args) -> pathlib.Path:
                                  goal_mode=a.goal_mode)
     cfg = HierConfig(
         lo=CEMConfig(horizon=a.lo_horizon, n_samples=a.n_samples, n_elites=a.n_elites, n_iters=a.n_iters),
-        hi=CEMConfig(horizon=a.hi_horizon, action_dim=top.macro_dim, n_samples=a.n_samples, n_elites=a.n_elites,
-                     n_iters=a.n_iters, action_low=-a.code_bound, action_high=a.code_bound, init_std=a.hi_init_std,
-                     noise_corr=0.0),
+        hi=(CEMConfig(horizon=a.hi_horizon * top.stride, n_samples=a.n_samples, n_elites=a.n_elites, n_iters=a.n_iters)
+            if a.hi_space == "actions" else
+            CEMConfig(horizon=a.hi_horizon, action_dim=top.macro_dim, n_samples=a.n_samples, n_elites=a.n_elites,
+                      n_iters=a.n_iters, action_low=-a.code_bound, action_high=a.code_bound, init_std=a.hi_init_std,
+                      noise_corr=0.0)),
+        hi_space=a.hi_space,
         replan_every=a.replan_every, hi_every=a.hi_every, w_goal=a.w_goal, code_tau=a.code_tau,
         code_alpha=a.code_alpha, near_goal=a.near_goal, subgoal_index=a.subgoal_index, conf_weight=a.conf_weight,
         var_ref=(a.var_ref if a.var_ref is not None else estimate_var_ref(wm, top, p_test, a.var_topk)),
@@ -192,7 +196,7 @@ def main(a: Args) -> pathlib.Path:
         f"# Two-level planning on held-out mazes (theory-notes §15)\n\nLow level `{a.run}` + head `{a.head}`; top level "
         f"`{a.top}` (Δ = {top.stride}, {tcfg.get('dynamics')}). Low-level CEM {a.n_samples}/{a.n_elites}/{a.n_iters}, "
         f"H = {a.lo_horizon}, replan every {a.replan_every}; top level H = {a.hi_horizon} jumps "
-        f"({a.hi_horizon * top.stride} steps), replanned every {a.hi_every} low-level plans; w_goal = {a.w_goal}, code "
+        f"({a.hi_horizon * top.stride} steps; search over {a.hi_space}), replanned every {a.hi_every} low-level plans; w_goal = {a.w_goal}, code "
         f"penalty α = {a.code_alpha}, τ = {a.code_tau}; top level bypassed within {a.near_goal} head steps of the goal.\n\n"
         "**Hypothesis:** splitting the horizon across two levels lifts success above the flat planner (0.41 at every H), "
         "most for goals 16+ steps away.\n\n"

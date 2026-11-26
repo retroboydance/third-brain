@@ -1,8 +1,13 @@
 """Two-level MPC on the patch grid (theory-notes §15).
 
 Every top-level plan (each `hi_every` low-level plans):
-    1. CEM over H_hi macro-action codes c ∈ [−b, b]^m, rolled out by the top level (Δ env steps per jump);
-       cost = learned step distance to the goal (step_cost on the head's d) + α · mean max(0, |c| − τ)
+    1. hi_space = "actions" (default): CEM over H_hi·Δ primitive actions (same correlated noise as the low
+       level), encoded chunk by chunk into codes and rolled out by the top level (Δ env steps per jump).
+       Every code then comes from a plausible action chunk. hi_space = "codes": CEM directly over H_hi
+       codes c ∈ [−b, b]^m; measured 2026-11-26, random N(0, I) codes put 29–46% of decoded subgoals inside
+       walls vs 4–17% for codes of real chunks (Hi-LeWM's support mismatch), so "codes" is kept only to
+       reproduce the first runs. In code space the cost is
+       learned step distance to the goal (step_cost on the head's d) + α · mean max(0, |c| − τ)
        (the norm penalty keeps codes where SIGReg put the real ones, so the planner can't pick codes
        that make the top model hallucinate: ID-WM's guard against exploitation).
     2. Subgoal = the predicted latent after jump `subgoal_index` + 1 (HWM: the first jump).
@@ -46,6 +51,7 @@ class HierConfig:
     code_alpha: float = 1.0
     near_goal: float = 12.0  # head distance (steps) below which the subgoal is the goal (top level bypassed)
     subgoal_index: int = 0
+    hi_space: str = "actions"  # "actions": search action chunks (hi CEM: action_dim 2, horizon H_hi·Δ); "codes": search codes
     conf_weight: bool = False
     var_ref: float = 1.0  # typical v on real action chunks (scripts/hier_planning.py estimates it)
     var_topk: int = 4
@@ -55,8 +61,12 @@ class HierSuite:
     """Two-level planner. wm: GridWorldModel (low level), top: TopLevel, head: grid distance head."""
 
     def __init__(self, wm: Any, top: Any, head: Any, env_params: EnvParams, cfg: HierConfig, episode_len: int = 100):
-        if cfg.hi.action_dim != top.macro_dim:
+        if cfg.hi_space == "codes" and cfg.hi.action_dim != top.macro_dim:
             raise ValueError(f"cfg.hi.action_dim = {cfg.hi.action_dim} but the top level's codes have {top.macro_dim}")
+        if cfg.hi_space == "actions" and (cfg.hi.action_dim != cfg.lo.action_dim or cfg.hi.horizon % top.stride):
+            raise ValueError("hi_space 'actions': cfg.hi must plan primitive actions over a multiple of Δ steps")
+        if cfg.hi_space not in ("actions", "codes"):
+            raise ValueError(f"hi_space must be 'actions' or 'codes', got {cfg.hi_space!r}")
         if not 1 <= cfg.replan_every <= cfg.lo.horizon:
             raise ValueError("replan_every must be in [1, lo.horizon]")
         self.cfg, self.env_params = cfg, env_params
@@ -68,6 +78,14 @@ class HierSuite:
         self.T = self.n_hi * env_steps_per_hi
         self.hi_shift = env_steps_per_hi // top.stride  # whole jumps elapsed between top-level plans (warm start)
         g_wm, g_top, g_head = self.g_wm, self.g_top, self.g_head
+        stride, actions_space = top.stride, cfg.hi_space == "actions"
+        if actions_space:
+            self.hi_shift = self.hi_shift * stride  # warm start shifts by actions, not jumps
+
+        def to_codes(s_top, plan):  # hi plan -> codes (H_hi, m)
+            if not actions_space:
+                return plan
+            return nnx.merge(g_top, s_top).encode(plan.reshape(-1, stride, plan.shape[-1]))
 
         def encode(s_wm, obs):  # uint8 (S, S, 3) -> (P, D)
             return nnx.merge(g_wm, s_wm).encoder(obs.astype(jnp.float32) / 255.0)
@@ -83,7 +101,8 @@ class HierSuite:
                 return mu, mu
             return jax.lax.scan(body, z, actions)[1].reshape(actions.shape[0], -1)
 
-        def hi_rollout(models, z, codes):  # (P, D), (H_hi, m) -> (H_hi, P·D)
+        def hi_rollout(models, z, plan):  # (P, D), codes (H_hi, m) or actions (H_hi·Δ, A) -> (H_hi, P·D)
+            codes = to_codes(models["top"], plan)
             return nnx.merge(g_top, models["top"]).rollout(z, codes).reshape(codes.shape[0], -1)
 
         def lo_cost(latents, actions, goal):
@@ -92,9 +111,9 @@ class HierSuite:
             return (goal["w_sub"] * step_cost(h.distance(e, goal["phi_sub"])) +
                     cfg.w_goal * step_cost(h.distance(e, goal["phi"])))
 
-        def hi_cost(latents, codes, goal):
+        def hi_cost(latents, plan, goal):
             h = nnx.merge(g_head, goal["head"])
-            pen = jnp.mean(jnp.maximum(0.0, jnp.abs(codes) - cfg.code_tau))
+            pen = 0.0 if actions_space else jnp.mean(jnp.maximum(0.0, jnp.abs(plan) - cfg.code_tau))
             return step_cost(h.distance(h(latents), goal["phi"])) + cfg.code_alpha * pen
 
         def episode(key, s_wm, s_top, s_head):
@@ -124,9 +143,10 @@ class HierSuite:
             def hi_block(carry, key):
                 env_state, z, lo_plan, hi_plan = carry
                 k_hi, k_lo = jax.random.split(key)
-                codes, _ = cem_plan(k_hi, cfg.hi, hi_rollout, hi_cost, models, z, {"phi": phi_goal, "head": s_head},
-                                    hi_plan)  # (H_hi, m)
-                traj = hi_rollout(models, z, codes)  # (H_hi, P·D)
+                plan, _ = cem_plan(k_hi, cfg.hi, hi_rollout, hi_cost, models, z, {"phi": phi_goal, "head": s_head},
+                                   hi_plan)  # codes (H_hi, m) or actions (H_hi·Δ, A)
+                codes = to_codes(s_top, plan)  # (H_hi, m)
+                traj = hi_rollout(models, z, plan)  # (H_hi, P·D)
                 sub = traj[cfg.subgoal_index]
                 top_m = nnx.merge(g_top, s_top)
                 z_prev = z if cfg.subgoal_index == 0 else traj[cfg.subgoal_index - 1].reshape(z.shape)
@@ -140,7 +160,7 @@ class HierSuite:
                 (env_state, z, lo_plan, _, _), (pos, succ) = jax.lax.scan(
                     lo_block, (env_state, z, lo_plan, phi_sub, w_sub), jax.random.split(k_lo, cfg.hi_every))
                 s = self.hi_shift
-                hi_plan = jnp.concatenate([codes[s:], jnp.zeros_like(codes[:s])]) if s else codes
+                hi_plan = jnp.concatenate([plan[s:], jnp.zeros_like(plan[:s])]) if s else plan
                 return (env_state, z, lo_plan, hi_plan), (pos.reshape(-1, 2), succ.reshape(-1), sub, bypass, d_now, v,
                                                           w_sub)
 
