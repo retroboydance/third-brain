@@ -81,6 +81,7 @@ class Args:
     prop_feat: int = 16  # head_arch="prop": features per patch
     prop_consist: float = 1.0  # head_arch="prop": weight pulling each frame's step costs to its maze's mean
     prop_locate: float = 1.0  # head_arch="prop": weight of the locator hint (the agent = what differs from the maze mean)
+    prop_all: float = 0.0  # head_arch="prop": also push apart ALL patch pairs of each maze metric (walls -> costlier than any detour)
     cache_episodes: int = 0  # > 0: encode this many training episodes once and sample from them (no rendering per step)
     check_every: int = 0  # > 0: run the whole-maze head test every this many steps (logged)
     # Stitching (docs: theory-notes §11, QRL): episodes in groups of stitch_k per maze, "push apart" pairs drawn
@@ -370,9 +371,13 @@ def train_head(wm, params, args: Args, log, p_check=None):
             d_edge = h.distance_from_metric(m[ge], emb(h, e_a), emb(h, e_b))
             d_pair = h.distance_from_metric(m[gp], emb(h, p_a), emb(h, p_b))
             penalty = jnp.mean(jax.nn.relu(d_edge - 1.0) ** 2)
-            loss = -jnp.mean(d_pair) + mu * penalty + args.prop_consist * consist + args.prop_locate * locate
+            # all-pairs push (§16): sampled pairs only raise a wall's cost until it equals the detour THEY need;
+            # pushing every patch pair raises it until no route in the maze uses it. Observed crossings stay ≤ 1.
+            m_all = jnp.mean(m)
+            loss = (-jnp.mean(d_pair) - args.prop_all * m_all + mu * penalty + args.prop_consist * consist
+                    + args.prop_locate * locate)
             return loss, {"penalty": penalty, "pair_d": jnp.mean(d_pair), "edge_max": jnp.max(d_edge),
-                          "edge_q99": jnp.quantile(d_edge, 0.99), "consist": consist, "locate": locate,
+                          "edge_q99": jnp.quantile(d_edge, 0.99), "consist": consist, "locate": locate, "m_all": m_all,
                           "cost_mean": jnp.mean(c_maze)}
 
         (loss, aux), grads = nnx.value_and_grad(lossf, has_aux=True)(head)

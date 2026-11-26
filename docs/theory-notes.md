@@ -452,3 +452,25 @@ Spearman ρ: 0.88 within 0–16 steps (the stitched MLP head reached 0.90 after 
 - the triangle inequality holds with soft locators;
 - broadcasting: the metric is computed once for a fixed goal;
 - shapes, determinism and finite gradients.
+
+**GPU result** (experiments/2026-11-26-grid-planning-6). This is v2: 20k steps, stitched, k = 16. The checks were re-run with the fixed code (b672df8). The run's own head_rho / whole-maze lines predate that fix and are invalid.
+
+| true steps | 0–4 | 4–8 | 8–12 | 12–16 | 16–20 | 20–24 | 24–28 | 28–32 | 32–40 | 40–48 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| stitched MLP | 1.4 | 4.0 | 7.1 | 9.4 | 11.7 | 13.2 | 16.6 | 16.1 | 16.2 | 10.2 |
+| prop v2 | 1.0 | 3.0 | 5.8 | 7.7 | 10.0 | 12.1 | 14.5 | 16.7 | 13.6 | 8.9 |
+
+| | stitched MLP | prop v2 |
+|---|---|---|
+| ρ, 0–16 steps | 0.90 | 0.94 |
+| ρ, 16+ steps | 0.46 | 0.64 |
+| whole-maze ρ | 0.82 | 0.93 |
+| greedy descent | 0.24 | 0.17 |
+
+Greedy descent fails more often because the head is blind inside a patch (see the boundary-bias discussion).
+
+**Why it still falls beyond 32 steps: walls are priced, not blocked.**
+- *Whole-maze lattice, held-out mazes* (scripts/diag/prop_far.py): on pairs 32+ steps apart, d tracks the straight-line distance (ρ 0.93) and not the route length (ρ −0.02). Building M from the maze-mean costs instead of the goal frame's only helps a little (overall ρ 0.91 vs 0.86).
+- *Not structural* (scripts/diag/patch_graph_bound.py): the best possible patch-level map — the training optimum with sharp locators, i.e. hop counts on the 8×8 block graph of one-step moves — still follows long routes. Its ρ on 32+ step routes is 0.86, and mean hops keep rising to 17.4 at 40–48 steps. With 4 px blocks (256 nodes) that ρ rises to 0.97.
+- *Mechanism.* A wall hop is never observed, so it has no "≤ 1" constraint. Its cost is pushed up only while some *sampled pair's* shortest route crosses it. Once it equals the detour those pairs need, the hard min switches to the detour and the gradient stops. So the cost MLP learns "wall ≈ as costly as the detours seen in training". Long routes are rare in training mazes: 279 cell pairs at 32+ steps in 6 training mazes, against 1,676 in 6 held-out mazes. So held-out long detours are shortcut.
+- *Fix (`--prop-all`).* Also maximise mean(M) over all patch pairs of each maze's metric. That is the same QRL objective applied to the map itself: observed crossings stay ≤ 1, while unobserved hops rise until *no* route in the maze uses them. CPU smoke run: stable. Needs the GPU run to judge.
