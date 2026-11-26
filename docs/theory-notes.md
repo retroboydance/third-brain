@@ -403,25 +403,52 @@ At H = 64, paired per-episode outcomes: both reached 41, only P0 13, only P3 12,
 
 *Results so far (2026-11-26, same 128 episodes, flat P0 0.406).* Top level (free, Δ = 8): one jump as accurate as 8 low-level steps, half the latent error at 32 steps (0.209 vs 0.434); the vp top level is worse at every horizon. Planning: v1 0.422 (p = 0.75 paired); low level H = 8 + top 6 jumps 0.430 with or without confidence weighting (6 vs 3 episodes, p = 0.51). Most episodes (75 / 128) have goals within 16 steps, where the top level is bypassed and the limit is local imagination; the hierarchy's possible gain on this set is about 0.05. Two findings: (1) **planning in code space leaves the codes' support**: decoded subgoals in walls 36–39% in planning, 4–17% for top-level predictions from codes of real action chunks, 29–46% from random N(0, I) codes (probe floor 8%): marginal SIGReg makes each direction Gaussian, but real codes occupy only part of N(0, I) (Hi-LeWM's support mismatch). Fix: the top level searches action chunks (encoded), now the default (`hi_space = "actions"`; 8-episode CPU check: in-wall 20% vs 31%). (2) In code space the top level's σ pointed the wrong way (confident subgoals in walls twice as often as doubtful ones): overconfidence off the data, so σ is only usable once the search stays on it. Stress set for the hierarchy's own regime: `--goal-steps 32 48 --episode-len 150` (flat planner previously 0 / 6 there).
 
-## §16 Propagation head: computing the route length instead of embedding it [design; exactness of the propagation established by test; effect on long routes open]
+## §16 Propagation head: computing the route length instead of embedding it [design; Floyd–Warshall exactness and triangle inequality established by test; effect on long routes open]
 
-**Intuition.** The trained heads map a frame to a vector and read distance as ℓ2 between vectors. The route length through a maze is an *iterated* quantity: the distance of a cell is the step cost to its best neighbour plus that neighbour's distance. A fixed-depth network has to approximate that iteration in one pass, and the measured heads saturate at about 20 steps (within-episode pairs) and 28 steps (stitched pairs, experiments/2026-11-26-grid-planning-3). So run the iteration explicitly, on the 8×8 patch grid, with learned step costs.
+**Intuition.** The trained heads map a frame to a vector and read distance as ℓ2 between vectors. The route length through a maze is an *iterated* quantity: the distance of a cell is the step cost to its best neighbour plus that neighbour's distance. A fixed-depth network has to approximate that iteration in one pass. The measured heads saturate at about 20 steps (within-episode pairs) and about 28 steps (stitched pairs, experiments/2026-11-26-grid-planning-3). So run the iteration explicitly, on the 8×8 patch grid, with learned step costs.
 
-**Equations** (src/third_brain/models/propagation.py). From each patch latent, a shared MLP gives a locator logit l_p and features f_p. For the goal frame b:
+**Equations** (src/third_brain/models/propagation.py). From each patch latent, a shared MLP gives a locator logit l_p and features f_p. Then:
 
-- start values: u⁰_p = min(max_q l^b_q − l^b_p, BIG). This is the logit gap: 0 at the most likely goal patch, large where the locator is sure the goal isn't.
-- step costs: c(p→q) = softplus(MLP[f^b_p, f^b_q, direction]) for the 4 neighbours, and ∞ off the grid.
-- Bellman–Ford, K rounds: u^{k+1}_p = min(u^k_p, min_q c(p→q) + u^k_q).
+- step costs: c(p→q) = softplus(MLP[f_p, f_q, direction]) for the 4 neighbours;
+- maze metric: M = all-pairs shortest paths of c, computed by Floyd–Warshall in P = 64 rounds (a P×P quasimetric);
+- d(a→b) = Σ_p Σ_q π_a(p) M(p,q) π_b(q), where π = softmax(l) is "where the agent is".
 
-For the current frame a, the readout is d(a→b) = Σ_p softmax(l^a)_p u^K_p + 1.5·tanh(MLP[f̄^a, f̄^b]). The offset term accounts for a patch being about 2.5 steps across.
+**The property the objective needs, and how v1 broke it.** The "≤ 1 per observed step, push pairs apart" objective (§11) bounds long distances only if d obeys the triangle inequality. Then a walk of n observed steps forces d ≤ n, and the maximisation fills that bound with the shortest route.
 
-The training objective is unchanged (§11): at most 1 per observed step, push random pairs apart, stitched pairs. Reverse edges are added because the head is directed.
+The first version (v1, commit bc4d81f) worked differently:
+- it propagated a field from the goal frame, starting from soft start values and running Bellman–Ford;
+- it read the field at the agent's attention, plus a ±1.5 offset.
 
-**Why it should not saturate.** After K rounds, u^K_p is exactly the cheapest path cost of at most K hops from p to the goal patch, on the learned cost graph. That is standard Bellman–Ford, and K = 40 hops covers any route on an 8×8 grid that doesn't revisit a patch more than once (the longest stress routes are about 48 steps, about 20 hops). So the head's *form* can represent route length at any range. Whether training finds the right costs is the open part.
+That is not a quasimetric. On the GPU it was exploited within 500 steps: every edge went to −1.5 and every random pair to about 160.
 
-**Check.** tests/models/test_propagation.py::test_field_is_bfs_through_a_wall uses unit costs and a wall with one gap, and the field equals a BFS exactly (a 20-step detour where the straight-line route is 6). The head has 64 patch values and 4·64 costs per goal. When the goal is fixed, the field is computed once and read at every candidate future.
+**Why v2 can't be exploited the same way.** For a fixed M, d is a quasimetric by construction:
+1. M(p,r) ≤ M(p,q) + M(q,r) for every q.
+2. Average over p ~ π_a, q ~ π_b and r ~ π_c, drawn independently.
+3. The result is d(a,c) ≤ d(a,b) + d(b,c).
 
-**Design choices, with reasons.**
+The test `test_triangle_inequality_with_a_shared_metric` checks this. d(a,a) > 0 when π is soft, which only pushes the locator to be sharp.
 
-- *Hard min, not soft-min:* soft-min is below the min by up to τ·log 5 per round, and that compounds over K rounds. The gradient of the hard min runs along the best route's edges, which is where the credit belongs.
-- *Start values from the logit gap, not BIG·(1 − softmax):* at init the locator is uniform, so BIG·(1 − 1/64) ≈ 197 everywhere. Every edge then violates "≤ 1", the dual variable μ explodes, and the head collapses. A CPU smoke run showed exactly this: μ reached 2.6·10⁴ and d went to about 0. The logit gap starts near 0, and the initial step cost is about 1, so training starts feasible, and pairs push the costs up (the smoke run with the fix: μ 10 → 53, pair d 0.3 → 1.7 in 400 CPU steps).
+This needs M to belong to the maze, not to the frame:
+- In training, the costs of all real frames of a maze are averaged into one M per maze.
+- A consistency loss pulls each frame's costs towards that mean. Walls don't move within an episode, so this is self-supervised.
+- In planning, M comes from the goal frame's costs, once per goal.
+
+**Locator hint, and why it's needed.** With a uniform locator, d = mean(M) for every pair. The first-order gradient is then identical for edges and pairs: a saddle. The CPU smoke run sat at d = 1.0 for every distance.
+
+The hint: walls are static within a maze, so the patches whose latent differs most from the maze's mean frame are where the agent is. That is a cross-entropy from softmax(deviation / (0.1·max deviation)) to π, computed from latents only, with no ground truth.
+
+This is an inductive bias, and I'll state it plainly: "the agent is what moves against a static background". It's generic for one controlled object in a static scene, but it would fail with moving distractors.
+
+**Result so far.** CPU smoke run: 500 steps, 8 training mazes, 32 walks, held-out check.
+
+| true steps | 0–4 | 4–8 | 8–12 | 12–16 | 16–20 | 20–24 | 24–28 | 28–32 | 32–40 | 40–48 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| head d | 1.1 | 3.0 | 5.3 | 7.1 | 9.0 | 10.3 | 12.4 | 11.8 | 10.7 | 8.3 |
+
+Spearman ρ: 0.88 within 0–16 steps (the stitched MLP head reached 0.90 after 20k GPU steps) and 0.42 beyond 16. The full GPU run decides whether the curve keeps climbing past 28.
+
+**Checks.** tests/models/test_propagation.py:
+- Floyd–Warshall with unit costs and a wall reproduces BFS exactly (a 20-step detour);
+- the triangle inequality holds with soft locators;
+- broadcasting: the metric is computed once for a fixed goal;
+- shapes, determinism and finite gradients.

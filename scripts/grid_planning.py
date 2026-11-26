@@ -78,8 +78,9 @@ class Args:
     head_seed: int = 0
     head_arch: str = "transformer"  # or "mlp": an MLP on the flattened grid (much cheaper per step)
     head_hidden: int = 512  # mlp width
-    prop_iters: int = 40  # head_arch="prop": Bellman–Ford rounds on the patch grid (≥ longest route in patch hops)
     prop_feat: int = 16  # head_arch="prop": features per patch
+    prop_consist: float = 1.0  # head_arch="prop": weight pulling each frame's step costs to its maze's mean
+    prop_locate: float = 1.0  # head_arch="prop": weight of the locator hint (the agent = what differs from the maze mean)
     cache_episodes: int = 0  # > 0: encode this many training episodes once and sample from them (no rendering per step)
     check_every: int = 0  # > 0: run the whole-maze head test every this many steps (logged)
     # Stitching (docs: theory-notes §11, QRL): episodes in groups of stitch_k per maze, "push apart" pairs drawn
@@ -173,9 +174,9 @@ class GridMLPHead(nnx.Module):
 
 
 def make_head(arch: str, P: int, D: int, out_dim: int, width: int, depth: int, hidden: int, seed: int = 0,
-              prop_iters: int = 40, prop_feat: int = 16):
-    if arch == "prop":  # propagation head (theory-notes §16): learned Bellman–Ford on the patch grid
-        return GridPropagationHead(P, D, feat=prop_feat, hidden=width, iters=prop_iters, rngs=nnx.Rngs(seed))
+              prop_feat: int = 16):
+    if arch == "prop":  # propagation head (theory-notes §16): learned shortest-path metric on the patch grid
+        return GridPropagationHead(P, D, feat=prop_feat, hidden=width, rngs=nnx.Rngs(seed))
     if arch == "mlp":
         return GridMLPHead(P * D, out_dim, hidden, depth, rngs=nnx.Rngs(seed))
     return GridDistanceHead(P, D, out_dim, width, depth, rngs=nnx.Rngs(seed))
@@ -279,7 +280,7 @@ def encode_cache_groups(wm, params, args: Args, seed: int = 0):
 def train_head(wm, params, args: Args, log, p_check=None):
     P, D = wm.encoder.n_patches, wm.encoder.latent_dim
     head = make_head(args.head_arch, P, D, args.out_dim, args.head_width, args.head_depth, args.head_hidden, args.head_seed,
-                     args.prop_iters, args.prop_feat)
+                     args.prop_feat)
     S_K = args.stitch_k
     if S_K:
         if args.cache_episodes <= 0 or args.cache_episodes % S_K or args.batch_episodes % S_K:
@@ -320,9 +321,12 @@ def train_head(wm, params, args: Args, log, p_check=None):
             ep = jax.random.randint(k_e, (args.n_pairs, 1), 0, B)  # pairs within an episode (one maze)
             idx = ep * (T + 1) + jax.random.randint(k_t, (args.n_pairs, 2), 0, T + 1)
         a_list, b_list = [z_t], [z_next]  # "at most one step apart"
+        GS = S_K if S_K else 1  # episodes per maze in the batch
+        g_e = [jnp.repeat(jnp.arange(B) // GS, T)]  # maze of each edge / pair (prop head: one metric per maze)
         if getattr(head, "asym", False):  # static: a directed head needs the reverse edges too (moves are reversible)
-            a_list, b_list = [z_t, z_next], [z_next, z_t]
+            a_list, b_list, g_e = [z_t, z_next], [z_next, z_t], g_e * 2
         pa, pb = [flat[idx[:, 0]]], [flat[idx[:, 1]]]  # "pushed apart"
+        g_p = [idx[:, 0] // (T + 1) // GS]
         if K > 0:  # static: the world model's own imagination, as the planner will feed it
             s0 = jax.random.randint(k_s, (B,), 0, T - K + 1)  # (B,) start of each imagined segment
             zr = jax.vmap(lambda zz, s: jax.lax.dynamic_slice_in_dim(zz, s, K + 1))(z, s0)  # (B, K+1, P·D) real
@@ -335,17 +339,41 @@ def train_head(wm, params, args: Args, log, p_check=None):
             _, zi = jax.lax.scan(imag, zr[:, 0], jnp.swapaxes(aa, 0, 1))  # (K, B, P·D)
             zi = jax.lax.stop_gradient(jnp.concatenate([zr[:, :1], jnp.swapaxes(zi, 0, 1)], 1))  # (B, K+1, P·D)
             a_list += [zi[:, :-1].reshape(B * K, -1), zi[:, 1:].reshape(B * K, -1)]  # imagined steps
+            g_e += [jnp.repeat(jnp.arange(B) // GS, K)] * 2
             b_list += [zi[:, 1:].reshape(B * K, -1), zr[:, 1:].reshape(B * K, -1)]  # ... and imagined ≈ real
             r = jax.random.randint(k_r, (B, K + 1), 0, T + 1)  # random real frames of the same episode
             pa.append(zi.reshape(B * (K + 1), -1))
             pb.append(z[jnp.arange(B)[:, None], r].reshape(B * (K + 1), -1))
+            g_p.append(jnp.repeat(jnp.arange(B) // GS, K + 1))
         e_a, e_b = jnp.concatenate(a_list), jnp.concatenate(b_list)
         p_a, p_b = jnp.concatenate(pa), jnp.concatenate(pb)
 
         emb = nnx.remat(lambda h, x: h(x)) if args.head_remat else (lambda h, x: h(x))
 
         def lossf(h):
-            return distance_loss_from_embeddings(h.distance, emb(h, e_a), emb(h, e_b), emb(h, p_a), emb(h, p_b), mu)
+            if not getattr(h, "maze_metric", False):  # static
+                return distance_loss_from_embeddings(h.distance, emb(h, e_a), emb(h, e_b), emb(h, p_a), emb(h, p_b), mu)
+            # prop head (§16): ONE metric per maze, so d is a quasimetric across all frames of that maze
+            e_all = emb(h, flat)  # (B·(T+1), E) every real frame
+            c = h.step_costs(e_all)  # (B·(T+1), 4, g, g)
+            # locator hint, self-supervised: walls are static within a maze, so the patches whose latent differs
+            # most from the maze's mean frame are where the agent is (latents only, no ground truth)
+            zf = flat.reshape(B // GS, GS * (T + 1), h.P, -1)
+            dev = jnp.linalg.norm(zf - zf.mean(1, keepdims=True), axis=-1).reshape(B * (T + 1), h.P)  # (N, P)
+            target = jax.nn.softmax(dev / (0.1 * dev.max(-1, keepdims=True) + 1e-6), -1)
+            locate = -jnp.mean(jnp.sum(target * jnp.log(h.locate(e_all) + 1e-9), -1))
+            c = c.reshape(B // GS, GS * (T + 1), *c.shape[1:])
+            c_maze = c.mean(1)  # (B/GS, 4, g, g)
+            consist = jnp.mean((c - c_maze[:, None]) ** 2)
+            m = h.metric(c_maze)  # (B/GS, P, P)
+            ge, gp = jnp.concatenate(g_e), jnp.concatenate(g_p)
+            d_edge = h.distance_from_metric(m[ge], emb(h, e_a), emb(h, e_b))
+            d_pair = h.distance_from_metric(m[gp], emb(h, p_a), emb(h, p_b))
+            penalty = jnp.mean(jax.nn.relu(d_edge - 1.0) ** 2)
+            loss = -jnp.mean(d_pair) + mu * penalty + args.prop_consist * consist + args.prop_locate * locate
+            return loss, {"penalty": penalty, "pair_d": jnp.mean(d_pair), "edge_max": jnp.max(d_edge),
+                          "edge_q99": jnp.quantile(d_edge, 0.99), "consist": consist, "locate": locate,
+                          "cost_mean": jnp.mean(c_maze)}
 
         (loss, aux), grads = nnx.value_and_grad(lossf, has_aux=True)(head)
         opt.update(head, grads)
@@ -702,7 +730,7 @@ def main(args: Args) -> pathlib.Path:
     else:
         hc = json.loads((args.head / "config.json").read_text())
         head = make_head(hc.get("head_arch", "transformer"), P, D, hc["out_dim"], hc["head_width"], hc["head_depth"],
-                         hc.get("head_hidden", 512), 0, hc.get("prop_iters", 40), hc.get("prop_feat", 16))
+                         hc.get("head_hidden", 512), 0, hc.get("prop_feat", 16))
         _, abstract = nnx.split(head)
         nnx.update(head, ocp.StandardCheckpointer().restore((args.head / "head").resolve(), abstract))
     hrow = {**check_head(wm, head, p_test), **check_head_imagined(wm, head, p_test), **check_head_maze(wm, head, p_test),
