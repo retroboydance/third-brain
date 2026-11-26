@@ -51,6 +51,7 @@ from third_brain.data import default_policy, rollout_batch  # noqa: E402
 from third_brain.env import stage2  # noqa: E402
 from third_brain.losses.distance import distance_loss_from_embeddings  # noqa: E402
 from third_brain.models.distance import pair_distance  # noqa: E402
+from third_brain.models.propagation import GridPropagationHead  # noqa: E402
 from third_brain.models.patch import Block  # noqa: E402
 from third_brain.planning import CEMConfig  # noqa: E402
 from third_brain.planning.latent import PlanningSuite  # noqa: E402
@@ -77,6 +78,8 @@ class Args:
     head_seed: int = 0
     head_arch: str = "transformer"  # or "mlp": an MLP on the flattened grid (much cheaper per step)
     head_hidden: int = 512  # mlp width
+    prop_iters: int = 40  # head_arch="prop": Bellman–Ford rounds on the patch grid (≥ longest route in patch hops)
+    prop_feat: int = 16  # head_arch="prop": features per patch
     cache_episodes: int = 0  # > 0: encode this many training episodes once and sample from them (no rendering per step)
     check_every: int = 0  # > 0: run the whole-maze head test every this many steps (logged)
     # Stitching (docs: theory-notes §11, QRL): episodes in groups of stitch_k per maze, "push apart" pairs drawn
@@ -169,7 +172,10 @@ class GridMLPHead(nnx.Module):
         return pair_distance(ea, eb)
 
 
-def make_head(arch: str, P: int, D: int, out_dim: int, width: int, depth: int, hidden: int, seed: int = 0):
+def make_head(arch: str, P: int, D: int, out_dim: int, width: int, depth: int, hidden: int, seed: int = 0,
+              prop_iters: int = 40, prop_feat: int = 16):
+    if arch == "prop":  # propagation head (theory-notes §16): learned Bellman–Ford on the patch grid
+        return GridPropagationHead(P, D, feat=prop_feat, hidden=width, iters=prop_iters, rngs=nnx.Rngs(seed))
     if arch == "mlp":
         return GridMLPHead(P * D, out_dim, hidden, depth, rngs=nnx.Rngs(seed))
     return GridDistanceHead(P, D, out_dim, width, depth, rngs=nnx.Rngs(seed))
@@ -272,7 +278,8 @@ def encode_cache_groups(wm, params, args: Args, seed: int = 0):
 
 def train_head(wm, params, args: Args, log, p_check=None):
     P, D = wm.encoder.n_patches, wm.encoder.latent_dim
-    head = make_head(args.head_arch, P, D, args.out_dim, args.head_width, args.head_depth, args.head_hidden, args.head_seed)
+    head = make_head(args.head_arch, P, D, args.out_dim, args.head_width, args.head_depth, args.head_hidden, args.head_seed,
+                     args.prop_iters, args.prop_feat)
     S_K = args.stitch_k
     if S_K:
         if args.cache_episodes <= 0 or args.cache_episodes % S_K or args.batch_episodes % S_K:
@@ -313,6 +320,8 @@ def train_head(wm, params, args: Args, log, p_check=None):
             ep = jax.random.randint(k_e, (args.n_pairs, 1), 0, B)  # pairs within an episode (one maze)
             idx = ep * (T + 1) + jax.random.randint(k_t, (args.n_pairs, 2), 0, T + 1)
         a_list, b_list = [z_t], [z_next]  # "at most one step apart"
+        if getattr(head, "asym", False):  # static: a directed head needs the reverse edges too (moves are reversible)
+            a_list, b_list = [z_t, z_next], [z_next, z_t]
         pa, pb = [flat[idx[:, 0]]], [flat[idx[:, 1]]]  # "pushed apart"
         if K > 0:  # static: the world model's own imagination, as the planner will feed it
             s0 = jax.random.randint(k_s, (B,), 0, T - K + 1)  # (B,) start of each imagined segment
@@ -693,7 +702,7 @@ def main(args: Args) -> pathlib.Path:
     else:
         hc = json.loads((args.head / "config.json").read_text())
         head = make_head(hc.get("head_arch", "transformer"), P, D, hc["out_dim"], hc["head_width"], hc["head_depth"],
-                         hc.get("head_hidden", 512))
+                         hc.get("head_hidden", 512), 0, hc.get("prop_iters", 40), hc.get("prop_feat", 16))
         _, abstract = nnx.split(head)
         nnx.update(head, ocp.StandardCheckpointer().restore((args.head / "head").resolve(), abstract))
     hrow = {**check_head(wm, head, p_test), **check_head_imagined(wm, head, p_test), **check_head_maze(wm, head, p_test),

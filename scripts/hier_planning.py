@@ -85,7 +85,7 @@ class Args:
 def load_head(folder: pathlib.Path, P: int, D: int):
     hc = json.loads((folder / "config.json").read_text())
     head = gp.make_head(hc.get("head_arch", "transformer"), P, D, hc["out_dim"], hc["head_width"], hc["head_depth"],
-                        hc.get("head_hidden", 512))
+                        hc.get("head_hidden", 512), 0, hc.get("prop_iters", 40), hc.get("prop_feat", 16))
     _, abstract = nnx.split(head)
     nnx.update(head, ocp.StandardCheckpointer().restore((folder / "head").resolve(), abstract))
     return head

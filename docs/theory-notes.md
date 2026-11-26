@@ -402,3 +402,26 @@ At H = 64, paired per-episode outcomes: both reached 41, only P0 13, only P3 12,
 - Not yet: rotation-based mixing between levels (the levels exchange only a subgoal latent so far), sampling one future at the top (codes are deterministic given the plan), H-JEPA-style end-to-end training.
 
 *Results so far (2026-11-26, same 128 episodes, flat P0 0.406).* Top level (free, Δ = 8): one jump as accurate as 8 low-level steps, half the latent error at 32 steps (0.209 vs 0.434); the vp top level is worse at every horizon. Planning: v1 0.422 (p = 0.75 paired); low level H = 8 + top 6 jumps 0.430 with or without confidence weighting (6 vs 3 episodes, p = 0.51). Most episodes (75 / 128) have goals within 16 steps, where the top level is bypassed and the limit is local imagination; the hierarchy's possible gain on this set is about 0.05. Two findings: (1) **planning in code space leaves the codes' support**: decoded subgoals in walls 36–39% in planning, 4–17% for top-level predictions from codes of real action chunks, 29–46% from random N(0, I) codes (probe floor 8%): marginal SIGReg makes each direction Gaussian, but real codes occupy only part of N(0, I) (Hi-LeWM's support mismatch). Fix: the top level searches action chunks (encoded), now the default (`hi_space = "actions"`; 8-episode CPU check: in-wall 20% vs 31%). (2) In code space the top level's σ pointed the wrong way (confident subgoals in walls twice as often as doubtful ones): overconfidence off the data, so σ is only usable once the search stays on it. Stress set for the hierarchy's own regime: `--goal-steps 32 48 --episode-len 150` (flat planner previously 0 / 6 there).
+
+## §16 Propagation head: computing the route length instead of embedding it [design; exactness of the propagation established by test; effect on long routes open]
+
+**Intuition.** The trained heads map a frame to a vector and read distance as ℓ2 between vectors. The route length through a maze is an *iterated* quantity: the distance of a cell is the step cost to its best neighbour plus that neighbour's distance. A fixed-depth network has to approximate that iteration in one pass, and the measured heads saturate at about 20 steps (within-episode pairs) and 28 steps (stitched pairs, experiments/2026-11-26-grid-planning-3). So run the iteration explicitly, on the 8×8 patch grid, with learned step costs.
+
+**Equations** (src/third_brain/models/propagation.py). From each patch latent, a shared MLP gives a locator logit l_p and features f_p. For the goal frame b:
+
+- start values: u⁰_p = min(max_q l^b_q − l^b_p, BIG). This is the logit gap: 0 at the most likely goal patch, large where the locator is sure the goal isn't.
+- step costs: c(p→q) = softplus(MLP[f^b_p, f^b_q, direction]) for the 4 neighbours, and ∞ off the grid.
+- Bellman–Ford, K rounds: u^{k+1}_p = min(u^k_p, min_q c(p→q) + u^k_q).
+
+For the current frame a, the readout is d(a→b) = Σ_p softmax(l^a)_p u^K_p + 1.5·tanh(MLP[f̄^a, f̄^b]). The offset term accounts for a patch being about 2.5 steps across.
+
+The training objective is unchanged (§11): at most 1 per observed step, push random pairs apart, stitched pairs. Reverse edges are added because the head is directed.
+
+**Why it should not saturate.** After K rounds, u^K_p is exactly the cheapest path cost of at most K hops from p to the goal patch, on the learned cost graph. That is standard Bellman–Ford, and K = 40 hops covers any route on an 8×8 grid that doesn't revisit a patch more than once (the longest stress routes are about 48 steps, about 20 hops). So the head's *form* can represent route length at any range. Whether training finds the right costs is the open part.
+
+**Check.** tests/models/test_propagation.py::test_field_is_bfs_through_a_wall uses unit costs and a wall with one gap, and the field equals a BFS exactly (a 20-step detour where the straight-line route is 6). The head has 64 patch values and 4·64 costs per goal. When the goal is fixed, the field is computed once and read at every candidate future.
+
+**Design choices, with reasons.**
+
+- *Hard min, not soft-min:* soft-min is below the min by up to τ·log 5 per round, and that compounds over K rounds. The gradient of the hard min runs along the best route's edges, which is where the credit belongs.
+- *Start values from the logit gap, not BIG·(1 − softmax):* at init the locator is uniform, so BIG·(1 − 1/64) ≈ 197 everywhere. Every edge then violates "≤ 1", the dual variable μ explodes, and the head collapses. A CPU smoke run showed exactly this: μ reached 2.6·10⁴ and d went to about 0. The logit gap starts near 0, and the initial step cost is about 1, so training starts feasible, and pairs push the costs up (the smoke run with the fix: μ 10 → 53, pair d 0.3 → 1.7 in 400 CPU steps).
