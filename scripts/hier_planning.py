@@ -72,6 +72,7 @@ class Args:
     seed: int = 1
     goal_mode: str = "any"
     maze_seed: int = 1
+    goal_steps: tuple[int, int] | None = None  # stress set (grid_planning.episode_keys); pair with a flat run on the same set
     probe_episodes: int = 48
     probe_steps: int = 3000
     out_root: pathlib.Path = pathlib.Path("experiments")
@@ -134,7 +135,8 @@ def main(a: Args) -> pathlib.Path:
         var_topk=a.var_topk)
     print(f"subgoal confidence: {'on' if a.conf_weight else 'off'}, v_ref = {cfg.var_ref:.4g}", flush=True)
     suite = HierSuite(wm, top, head, p_test, cfg, episode_len=a.episode_len)
-    keys = gp.episode_keys(types.SimpleNamespace(seed=a.seed, episodes=a.episodes, group=a.group))
+    keys = gp.episode_keys(types.SimpleNamespace(seed=a.seed, episodes=a.episodes, group=a.group,
+                                                 goal_steps=a.goal_steps), p_test)
     chunks, t0 = [], time.perf_counter()
     for i in range(0, len(keys), a.chunk):
         chunks.append(jax.tree.map(np.asarray, suite.run_keys(keys[i:i + a.chunk])))

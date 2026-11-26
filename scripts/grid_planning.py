@@ -97,6 +97,7 @@ class Args:
     seed: int = 1
     goal_mode: str = "any"
     maze_seed: int = 1
+    goal_steps: tuple[int, int] | None = None  # stress set: only episodes whose shortest route is lo ≤ steps < hi
     out_root: pathlib.Path = pathlib.Path("experiments")
 
 
@@ -444,15 +445,47 @@ def fit_position_probe(wm, p_train, p_test, args: Args, T: int = 64, imag_k: int
     return probe, stats
 
 
-def episode_keys(args: Args) -> jax.Array:
-    """The episode keys scripts/m4_planning.py uses (groups of `group`, each from fold_in(seed, start))."""
+_FAR_KEYS: dict = {}
+
+
+def episode_keys(args: Args, params=None) -> jax.Array:
+    """The episode keys scripts/m4_planning.py uses (groups of `group`, each from fold_in(seed, start)).
+
+    args.goal_steps = (lo, hi): instead, a stress set of episodes whose shortest route is lo ≤ steps < hi.
+    Candidates are drawn in batches of 512 from a separate key stream and kept if their true step count
+    (BFS, as in the evaluation) falls in range; ground truth only *selects* the test episodes. Needs the
+    planner's env params (same reset), and is deterministic given (seed, goal_steps, params)."""
+    gs = getattr(args, "goal_steps", None)
+    if gs:
+        if params is None:
+            raise ValueError("goal_steps needs the env params")
+        lo, hi = gs
+        ck = (args.seed, lo, hi, args.episodes, hash(params))
+        if ck not in _FAR_KEYS:
+            from third_brain.env import reset
+            reset_v = jax.jit(jax.vmap(lambda k: reset(jax.random.split(k)[0], params)[0]))
+            base, got, n, i = jax.random.key(args.seed + 50_000), [], 0, 0
+            while n < args.episodes:
+                ks = jax.random.split(jax.random.fold_in(base, i), 512)
+                i += 1
+                st = reset_v(ks)
+                steps = m4.true_steps(params, np.asarray(st.agent_pos), np.asarray(st.goal_pos), walls=np.asarray(st.walls))
+                sel = np.where((steps >= lo) & (steps < hi))[0]
+                got.append(ks[sel])
+                n += len(sel)
+                if i > 400:
+                    raise SystemExit(f"only {n} episodes with {lo} ≤ steps < {hi} in {i * 512} candidates")
+            _FAR_KEYS[ck] = jnp.concatenate(got)[: args.episodes]
+            print(f"stress set: {args.episodes} episodes with {lo} ≤ true steps < {hi} ({i * 512} candidates drawn)",
+                  flush=True)
+        return _FAR_KEYS[ck]
     ks = [jax.random.split(jax.random.fold_in(jax.random.key(args.seed), i), min(args.group, args.episodes - i))
           for i in range(0, args.episodes, args.group)]
     return jnp.concatenate(ks)
 
 
 def run_cell(suite, mode, args: Args, params, label: str = "", probe=None) -> dict:
-    keys = episode_keys(args)
+    keys = episode_keys(args, params)
     chunks, t0 = [], time.perf_counter()
     for i in range(0, len(keys), args.chunk):
         o = suite.run_keys(mode, keys[i:i + args.chunk], probe if mode == "probe_steps" else None)
