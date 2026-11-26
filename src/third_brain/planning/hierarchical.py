@@ -55,6 +55,7 @@ class HierConfig:
     conf_weight: bool = False
     var_ref: float = 1.0  # typical v on real action chunks (scripts/hier_planning.py estimates it)
     var_topk: int = 4
+    record: bool = False  # also return the imagined routes (top: every jump; low: every chosen plan), for GIFs
 
 
 class HierSuite:
@@ -136,9 +137,12 @@ class HierSuite:
                 k_plan, k_steps = jax.random.split(key)
                 goal = {"phi_sub": phi_sub, "phi": phi_goal, "head": s_head, "w_sub": w_sub}
                 actions, _ = cem_plan(k_plan, cfg.lo, lo_rollout, lo_cost, models, z, goal, lo_plan)  # (H_lo, A)
+                z_plan = z
                 (env_state, z), out = jax.lax.scan(act, (env_state, z), (actions[:k], jax.random.split(k_steps, k)))
-                lo_plan = jnp.concatenate([actions[k:], jnp.zeros_like(actions[:k])])
-                return (env_state, z, lo_plan, phi_sub, w_sub), out
+                lo_plan_next = jnp.concatenate([actions[k:], jnp.zeros_like(actions[:k])])
+                if cfg.record:  # static
+                    out = (*out, lo_rollout(models, z_plan, actions))  # (H_lo, P·D): what it imagined when planning
+                return (env_state, z, lo_plan_next, phi_sub, w_sub), out
 
             def hi_block(carry, key):
                 env_state, z, lo_plan, hi_plan = carry
@@ -157,23 +161,26 @@ class HierSuite:
                 phi_sub = jnp.where(bypass, phi_goal, embed(s_head, sub))
                 w_sub = (2 * cfg.var_ref / (cfg.var_ref + v)) if cfg.conf_weight else jnp.float32(1.0)
                 w_sub = jnp.where(bypass, 1.0, w_sub)
-                (env_state, z, lo_plan, _, _), (pos, succ) = jax.lax.scan(
+                (env_state, z, lo_plan, _, _), lo_out = jax.lax.scan(
                     lo_block, (env_state, z, lo_plan, phi_sub, w_sub), jax.random.split(k_lo, cfg.hi_every))
+                pos, succ = lo_out[0], lo_out[1]
+                rec = (traj, lo_out[2]) if cfg.record else ()
                 s = self.hi_shift
                 hi_plan = jnp.concatenate([plan[s:], jnp.zeros_like(plan[:s])]) if s else plan
                 return (env_state, z, lo_plan, hi_plan), (pos.reshape(-1, 2), succ.reshape(-1), sub, bypass, d_now, v,
-                                                          w_sub)
+                                                          w_sub, *rec)
 
             lo0 = jnp.zeros((cfg.lo.horizon, cfg.lo.action_dim))
             hi0 = jnp.zeros((cfg.hi.horizon, cfg.hi.action_dim))
             start_pos = env_state.agent_pos
-            (_, _, _, _), (pos, succ, subs, bypass, d_now, sub_var, w_subs) = jax.lax.scan(
-                hi_block, (env_state, z, lo0, hi0), jax.random.split(k_loop, self.n_hi))
+            (_, _, _, _), outs = jax.lax.scan(hi_block, (env_state, z, lo0, hi0), jax.random.split(k_loop, self.n_hi))
+            pos, succ, subs, bypass, d_now, sub_var, w_subs = outs[:7]
+            extra = {"hi_route": outs[7], "lo_route": outs[8]} if cfg.record else {}  # (n_hi, H_hi, ·), (n_hi, hi_every, H_lo, ·)
             return {"pos": jnp.concatenate([start_pos[None], pos.reshape(-1, 2)]),  # (T+1, 2)
                     "goal": env_state.goal_pos, "success": succ.reshape(-1),  # (T,)
                     "start_dist": jnp.linalg.norm(start_pos - env_state.goal_pos), "walls": env_state.walls,
                     "subgoals": subs, "bypass": bypass, "head_dist": d_now,  # (n_hi, P·D), (n_hi,), (n_hi,)
-                    "sub_var": sub_var, "w_sub": w_subs}  # (n_hi,), (n_hi,)
+                    "sub_var": sub_var, "w_sub": w_subs, **extra}  # (n_hi,), (n_hi,)
 
         self._episodes = jax.jit(lambda keys, a, b, c: jax.vmap(lambda kk: episode(kk, a, b, c))(keys))
 
