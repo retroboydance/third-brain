@@ -79,6 +79,13 @@ class Args:
     head_hidden: int = 512  # mlp width
     cache_episodes: int = 0  # > 0: encode this many training episodes once and sample from them (no rendering per step)
     check_every: int = 0  # > 0: run the whole-maze head test every this many steps (logged)
+    # Stitching (docs: theory-notes §11, QRL): episodes in groups of stitch_k per maze, "push apart" pairs drawn
+    # across the walks of a maze, so the max-subject-to-≤1-per-step objective learns shortest paths through the
+    # union of the walks, longer than any single walk travels. Needs cache_episodes (a multiple of stitch_k).
+    stitch_k: int = 0  # 0 = off (pairs within one episode, as before)
+    cache_refresh: int = 0  # > 0: rebuild the cache with fresh mazes every this many steps (maze diversity)
+    head_data_rho: float | None = None  # head-data policy (OU); None = the world model's data policy
+    head_data_sigma: float | None = None
     # planning (as scripts/m4_planning.py)
     horizons: tuple[int, ...] = (16, 32, 64)
     modes: tuple[str, ...] = ("distance",)  # also: latent, true_head, probe_steps (diagnostics)
@@ -215,10 +222,64 @@ def encode_cache(wm, params, args: Args):
     return jnp.concatenate(zs)[: args.cache_episodes], jnp.concatenate(acts)[: args.cache_episodes]
 
 
+def rollout_in_maze(key, params, policy, T: int, walls):
+    """One episode of the data policy in a given maze (walls (S, 4)): as data.rollout, with the layout fixed."""
+    from third_brain.env import EnvState, render, step
+    from third_brain.env.core import sample_free_position
+    k_pos, k_goal, k_pol, k_loop = jax.random.split(key, 4)
+    st = EnvState(agent_pos=sample_free_position(k_pos, params, walls=walls), agent_vel=jnp.zeros(2, jnp.float32),
+                  goal_pos=sample_free_position(k_goal, params, walls=walls), t=jnp.array(0, jnp.int32), walls=walls)
+    obs0 = render(st, params)
+
+    def body(c, k):
+        state, carry, obs = c
+        k_act, k_step = jax.random.split(k)
+        action, carry = policy.act(k_act, carry, obs, state)
+        state, obs, _ = step(k_step, state, action, params)
+        return (state, carry, obs), (obs, action)
+
+    _, (obs, actions) = jax.lax.scan(body, (st, policy.init(k_pol), obs0), jax.random.split(k_loop, T))
+    return jnp.concatenate([obs0[None], obs]), actions  # (T+1, S, S, 3), (T, 2)
+
+
+def head_policy(params, args: Args):
+    pol = default_policy(params)
+    if args.head_data_rho is not None:
+        pol = dataclasses.replace(pol, rho=args.head_data_rho)
+    if args.head_data_sigma is not None:
+        pol = dataclasses.replace(pol, sigma=args.head_data_sigma)
+    return pol
+
+
+def encode_cache_groups(wm, params, args: Args, seed: int = 0):
+    """cache_episodes / stitch_k mazes × stitch_k walks each (episode e belongs to maze e // stitch_k)."""
+    from third_brain.env.core import episode_walls
+    K, G = args.stitch_k, args.cache_episodes // args.stitch_k
+    policy = head_policy(params, args)
+    gen = jax.jit(lambda kk, w: jax.vmap(lambda k: rollout_in_maze(k, params, policy, args.seq_len, w))(
+        jax.random.split(kk, K)))
+    enc = nnx.jit(lambda e, x: FlatEncoder(e)(x.astype(jnp.float32) / 255.0))
+    zs, acts = [], []
+    for g in range(G):
+        kg = jax.random.fold_in(jax.random.key(40_000 + seed), g)
+        walls = episode_walls(jax.random.fold_in(kg, 1), params)
+        obs, act = gen(jax.random.fold_in(kg, 2), walls)  # (K, T+1, S, S, 3), (K, T, 2)
+        zs.append(jnp.stack([enc(wm.encoder, obs[j]) for j in range(K)]))
+        acts.append(act)
+    print(f"cached {G} mazes × {K} walks × {args.seq_len + 1} frames (seed {seed})", flush=True)
+    return jnp.concatenate(zs), jnp.concatenate(acts)
+
+
 def train_head(wm, params, args: Args, log, p_check=None):
     P, D = wm.encoder.n_patches, wm.encoder.latent_dim
     head = make_head(args.head_arch, P, D, args.out_dim, args.head_width, args.head_depth, args.head_hidden, args.head_seed)
-    cache = encode_cache(wm, params, args) if args.cache_episodes > 0 else (jnp.zeros((1, 1, 1)), jnp.zeros((1, 1, 2)))
+    S_K = args.stitch_k
+    if S_K:
+        if args.cache_episodes <= 0 or args.cache_episodes % S_K or args.batch_episodes % S_K:
+            raise SystemExit("stitch_k needs cache_episodes and batch_episodes that are multiples of it")
+        cache = encode_cache_groups(wm, params, args, 0)
+    else:
+        cache = encode_cache(wm, params, args) if args.cache_episodes > 0 else (jnp.zeros((1, 1, 1)), jnp.zeros((1, 1, 2)))
     sched = optax.warmup_cosine_decay_schedule(0.0, args.lr, max(args.head_steps // 20, 1), args.head_steps, args.lr / 100)
     opt = nnx.Optimizer(head, optax.adam(sched), wrt=nnx.Param)
     policy = default_policy(params)
@@ -232,15 +293,25 @@ def train_head(wm, params, args: Args, log, p_check=None):
     def step(head, opt, enc, adapter, mu, key, cache_z, cache_a):
         k_data, k_e, k_t, k_s, k_r = jax.random.split(key, 5)
         if args.cache_episodes > 0:  # static
-            pick = jax.random.randint(k_data, (B,), 0, cache_z.shape[0])
+            if S_K:  # static: B // K whole mazes, all K walks of each
+                gsel = jax.random.randint(k_data, (B // S_K,), 0, cache_z.shape[0] // S_K)
+                pick = (gsel[:, None] * S_K + jnp.arange(S_K)[None]).reshape(-1)  # (B,)
+            else:
+                pick = jax.random.randint(k_data, (B,), 0, cache_z.shape[0])
             z, act = cache_z[pick], cache_a[pick]  # (B, T+1, P·D), (B, T, 2)
         else:
             obs, act, _ = rollout_batch(k_data, params, policy, T, B)  # (B, T+1, 64, 64, 3), (B, T, 2)
             z = jax.lax.stop_gradient(enc(obs.astype(jnp.float32) / 255.0))  # (B, T+1, P·D): frozen
         z_t, z_next = z[:, :-1].reshape(B * T, -1), z[:, 1:].reshape(B * T, -1)
         flat = z.reshape(B * (T + 1), -1)
-        ep = jax.random.randint(k_e, (args.n_pairs, 1), 0, B)  # pairs within an episode (one maze)
-        idx = ep * (T + 1) + jax.random.randint(k_t, (args.n_pairs, 2), 0, T + 1)
+        if S_K:  # static: stitched pairs, two walks (possibly the same) of one maze
+            e1 = jax.random.randint(k_e, (args.n_pairs,), 0, B)
+            e2 = (e1 // S_K) * S_K + jax.random.randint(jax.random.fold_in(k_e, 1), (args.n_pairs,), 0, S_K)
+            tt = jax.random.randint(k_t, (args.n_pairs, 2), 0, T + 1)
+            idx = jnp.stack([e1 * (T + 1) + tt[:, 0], e2 * (T + 1) + tt[:, 1]], -1)
+        else:
+            ep = jax.random.randint(k_e, (args.n_pairs, 1), 0, B)  # pairs within an episode (one maze)
+            idx = ep * (T + 1) + jax.random.randint(k_t, (args.n_pairs, 2), 0, T + 1)
         a_list, b_list = [z_t], [z_next]  # "at most one step apart"
         pa, pb = [flat[idx[:, 0]]], [flat[idx[:, 1]]]  # "pushed apart"
         if K > 0:  # static: the world model's own imagination, as the planner will feed it
@@ -274,6 +345,8 @@ def train_head(wm, params, args: Args, log, p_check=None):
     mu = jnp.asarray(args.mu_init)
     key, t0 = jax.random.key(10_000 + args.head_seed), time.perf_counter()
     for i in range(args.head_steps):
+        if S_K and args.cache_refresh and i > 0 and i % args.cache_refresh == 0:
+            cache = encode_cache_groups(wm, params, args, i)
         loss, aux = step(head, opt, enc, adapter, mu, jax.random.fold_in(key, i), *cache)
         mu = jnp.maximum(mu + args.mu_step * (aux["penalty"] - args.tol), 0.0)  # dual ascent
         if i % 100 == 0 or i == args.head_steps - 1:
@@ -335,6 +408,43 @@ def check_head_imagined(wm, head, params, n: int = 24, T: int = 32) -> dict:
     m = slice(1, T)
     return {"head_rho_real_traj": spearman(d_r[:, m].ravel(), steps[:, m].ravel()),
             "head_rho_imagined_traj": spearman(d_i[:, m].ravel(), steps[:, m].ravel())}
+
+
+LONG_BINS = ((0, 4), (4, 8), (8, 12), (12, 16), (16, 20), (20, 24), (24, 28), (28, 32), (32, 40), (40, 48), (48, 64))
+
+
+def check_head_long(wm, head, params, n_mazes: int = 6, seed: int = 500) -> dict:
+    """Does the head's distance keep rising with the true route length? Every lattice position (spacing one
+    step) of n_mazes held-out mazes against one goal each: mean head distance per true-steps bin, and Spearman ρ
+    within 0–16 and 16+ steps. (2026-11-26: the within-episode head was flat beyond about 20 steps, ρ 0.14.)"""
+    from scipy.stats import spearmanr
+    from third_brain.env import goal_observation, render, reset
+    from third_brain.env.dynamics import overlaps_wall
+    enc = nnx.jit(lambda e, x: FlatEncoder(e)(x.astype(jnp.float32) / 255.0))
+    emb = nnx.jit(lambda h, z: h(z))
+    xs = np.arange(params.r_agent, 1 - params.r_agent + 1e-9, params.v_max * params.dt)
+    Q = np.stack(np.meshgrid(xs, xs, indexing="ij"), -1).reshape(-1, 2).astype(np.float32)
+    ds, ts = [], []
+    for s in range(n_mazes):
+        st, _ = reset(jax.random.key(seed + s), params)
+        free = ~np.asarray(jax.vmap(lambda q: overlaps_wall(q, st.walls, params.r_agent))(jnp.asarray(Q)))
+        frames = jax.vmap(lambda q: render(st.replace(agent_pos=q, agent_vel=jnp.zeros(2)), params))(jnp.asarray(Q[free]))
+        e = emb(head, enc(wm.encoder, frames))
+        eg = emb(head, enc(wm.encoder, goal_observation(st, params)[None]))[0]
+        ds.append(np.asarray(head.distance(e, eg[None])))
+        n = int(free.sum())
+        ts.append(steps_to_go(params, Q[free][:, None, :], np.repeat(np.asarray(st.goal_pos)[None], n, 0),
+                              np.repeat(np.asarray(st.walls)[None], n, 0))[:, 0])
+    d, tt = np.concatenate(ds), np.concatenate(ts)
+    out = {"long_bins": [f"{lo}-{hi}" for lo, hi in LONG_BINS], "long_head_d": [], "long_n": []}
+    for lo, hi in LONG_BINS:
+        m = (tt >= lo) & (tt < hi)
+        out["long_head_d"].append(float(d[m].mean()) if m.any() else None)
+        out["long_n"].append(int(m.sum()))
+    near, far = tt < 16, tt >= 16
+    out["long_rho_0_16"] = float(spearmanr(d[near], tt[near])[0])
+    out["long_rho_16plus"] = float(spearmanr(d[far], tt[far])[0]) if far.sum() > 2 else None
+    return out
 
 
 def check_head_maze(wm, head, params, n_mazes: int = 3, goals: int = 4, starts: int = 10, seed: int = 0) -> dict:
@@ -586,13 +696,28 @@ def main(args: Args) -> pathlib.Path:
                          hc.get("head_hidden", 512))
         _, abstract = nnx.split(head)
         nnx.update(head, ocp.StandardCheckpointer().restore((args.head / "head").resolve(), abstract))
-    hrow = {**check_head(wm, head, p_test), **check_head_imagined(wm, head, p_test), **check_head_maze(wm, head, p_test)}
+    hrow = {**check_head(wm, head, p_test), **check_head_imagined(wm, head, p_test), **check_head_maze(wm, head, p_test),
+            **check_head_long(wm, head, p_test)}
     log({"kind": "head_check", **hrow})
     print(f"head on held-out mazes: ρ(d, true steps) = {hrow['head_rho_heldout']:.3f}; along trajectories: real grids "
           f"{hrow['head_rho_real_traj']:.3f}, imagined grids {hrow['head_rho_imagined_traj']:.3f}", flush=True)
     print(f"whole maze (real frames): ρ(d, BFS) = {hrow['head_rho_whole_maze']:.3f}; greedy descent from ≥ 8 steps "
           f"{hrow['greedy_head']:.2f} (straight line {hrow['greedy_straight_line']:.2f}, n = {hrow['greedy_n']})", flush=True)
+    print("head d by true steps (held-out mazes): " + ", ".join(
+        f"{b}: {v:.1f}" for b, v in zip(hrow["long_bins"], hrow["long_head_d"]) if v is not None) +
+        f"; ρ within 0–16 {hrow['long_rho_0_16']:.2f}, 16+ {hrow['long_rho_16plus']:.2f}", flush=True)
     if args.check_only:
+        (out / "README.md").write_text(
+            "# Distance head check (held-out mazes)\n\n"
+            f"Head: {'trained here' if args.head is None else f'from `{args.head}`'}"
+            + (f"; stitched: {args.stitch_k} walks per maze, cache refreshed every {args.cache_refresh} steps, data OU "
+               f"ρ {args.head_data_rho}, σ {args.head_data_sigma}" if args.stitch_k else "; pairs within one episode")
+            + f".\n\nWhole maze ρ {hrow['head_rho_whole_maze']:.3f}, greedy {hrow['greedy_head']:.2f} (straight line "
+            f"{hrow['greedy_straight_line']:.2f}).\n\n| true steps | " + " | ".join(hrow["long_bins"]) + " |\n|---|"
+            + "---|" * len(hrow["long_bins"]) + "\n| head d | " + " | ".join(
+                "–" if v is None else f"{v:.1f}" for v in hrow["long_head_d"]) + " |\n\n"
+            f"Spearman ρ within 0–16 steps {hrow['long_rho_0_16']:.2f}, 16+ steps {hrow['long_rho_16plus']:.2f}.\n\n"
+            "**Conclusion:** (to fill in)\n")
         return out
     unknown = set(args.modes) - {"distance", "latent", "true", "true_head", "probe_steps"}
     if unknown:
