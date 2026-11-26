@@ -448,6 +448,41 @@ def fit_position_probe(wm, p_train, p_test, args: Args, T: int = 64, imag_k: int
 _FAR_KEYS: dict = {}
 
 
+def steps_to_go(params, pos: np.ndarray, goals: np.ndarray, walls: np.ndarray) -> np.ndarray:
+    """True maze steps from every visited position to the goal (BFS from the goal on the episode's lattice,
+    as m4.true_steps; ground truth, evaluation only). pos (E, T+1, 2) -> (E, T+1)."""
+    from third_brain.probes.distance import bfs_steps, nearest_cell, step_lattice
+    out = np.zeros(pos.shape[:2])
+    for e in range(pos.shape[0]):
+        act = tuple(tuple(map(float, r)) for r in np.asarray(walls[e]) if r[0] > -5)
+        lp = dataclasses.replace(params, walls=act, maze_segments=(), maze_masks=())
+        key = ("maze", act)
+        if key not in m4._LATTICES:
+            m4._LATTICES[key] = step_lattice(lp)
+        xs, free, offsets, can = m4._LATTICES[key]
+        gi = np.argwhere(free)
+        g0 = gi[np.argmin(((xs[gi] - goals[e]) ** 2).sum(-1))]  # nearest free cell to the goal
+        d = bfs_steps(free, offsets, can, (int(g0[0]), int(g0[1])))
+        ok = np.argwhere(np.isfinite(d))  # (K, 2) reachable cells
+        cell = xs[ok]  # (K, 2) their positions [x, y]
+        j = np.argmin(((pos[e][:, None, :] - cell[None]) ** 2).sum(-1), axis=1)  # nearest reachable cell
+        out[e] = d[ok[j, 0], ok[j, 1]]
+    return out
+
+
+def progress_stats(params, o: dict) -> dict:
+    """Progress along the route, per episode and on average: steps to go at the start, at the end and at best
+    (closest the agent ever got), and the share of the route covered at best (1 − best / start)."""
+    stg = steps_to_go(params, o["pos"], o["goal"], o["walls"])  # (E, T+1)
+    start, final, best = stg[:, 0], stg[:, -1], stg.min(1)
+    covered = np.clip(1 - best / np.maximum(start, 1), 0, 1)
+    fin = lambda x: [float(v) if np.isfinite(v) else None for v in x]  # noqa: E731
+    return {"steps_to_go_final_mean": float(np.nanmean(np.where(np.isfinite(final), final, np.nan))),
+            "steps_to_go_best_mean": float(np.nanmean(np.where(np.isfinite(best), best, np.nan))),
+            "route_covered_best_mean": float(np.nanmean(covered)),
+            "steps_to_go_final": fin(final), "steps_to_go_best": fin(best)}
+
+
 def wall_push_rate(pos: np.ndarray, walls: np.ndarray, success: np.ndarray, params) -> float:
     """Share of steps (before the goal is reached) on which the agent touches a wall and barely moves
     (< ¼ of a full step): pushing into a wall, e.g. cutting a corner. pos (E, T+1, 2), walls (E, S, 4),
@@ -514,7 +549,8 @@ def run_cell(suite, mode, args: Args, params, label: str = "", probe=None) -> di
     by_steps = {f"{lo}-{hi}": float(r[(steps >= lo) & (steps < hi)].mean()) if ((steps >= lo) & (steps < hi)).any()
                 else None for lo, hi in m4.STEP_BINS}
     push = wall_push_rate(o["pos"], o["walls"], o["success"], params) if params.maze_masks else None
-    return {"success": float(r.mean()), "final_dist": float(s["final_dist"].mean()), "wall_push_rate": push,
+    prog = progress_stats(params, o) if params.maze_masks else {}
+    return {"success": float(r.mean()), "final_dist": float(s["final_dist"].mean()), "wall_push_rate": push, **prog,
             "success_by_true_steps": by_steps, "mean_true_steps": float(steps.mean()),
             "reached": r.astype(int).tolist(), "true_steps": np.asarray(steps).tolist()}  # per episode: paired tests
 

@@ -180,6 +180,7 @@ def main(a: Args) -> pathlib.Path:
            "subgoal_in_wall_high_var": float(in_wall[use][hi_v].mean()),
            "w_sub_mean": float(o["w_sub"][use].mean()), "var_ref": cfg.var_ref,
            "wall_push_rate": gp.wall_push_rate(o["pos"], o["walls"], o["success"], p_test),
+           **gp.progress_stats(p_test, o),
            "subgoal_in_wall": float(in_wall[use].mean()), "bypass_rate": float(o["bypass"][~reached_before].mean()),
            **pst}
     row = {"kind": "plan", "mode": "hier", "H_lo": a.lo_horizon, "H_hi": a.hi_horizon, "stride": top.stride,
@@ -192,6 +193,8 @@ def main(a: Args) -> pathlib.Path:
         if flat and "reached" in flat[0] and len(flat[0]["reached"]) == len(row["reached"]):
             row["paired_vs_flat"] = {"flat_success": flat[0]["success"], **mcnemar(flat[0]["reached"], row["reached"])}
     (out / "metrics.jsonl").write_text(json.dumps(row) + "\n")
+    np.savez_compressed(out / "episodes.npz", pos=o["pos"], goal=o["goal"], walls=o["walls"], success=o["success"],
+                        bypass=o["bypass"], w_sub=o["w_sub"], sub_var=o["sub_var"], head_dist=o["head_dist"])
     pv = row.get("paired_vs_flat")
     paired = (f"\n\nPaired with the flat planner (`{a.compare}`, distance mode, H = {a.compare_h or a.lo_horizon}): flat "
               f"{pv['flat_success']:.3f}; only flat {pv['only_flat']}, only hierarchy {pv['only_hier']}, exact McNemar "
@@ -213,10 +216,15 @@ def main(a: Args) -> pathlib.Path:
         f"{100 * sub['bypass_rate']:.0f}% of top-level plans. Wall pushing (touching a wall, barely moving): "
         f"{100 * sub['wall_push_rate']:.1f}% of steps before success. Tracking the top plan: warm start "
         f"{a.warm_from_top}, λ = {a.track}, goal pull {'off' if a.no_goal_pull else 'on'} while the top level is active."
+        f" Progress (true maze steps to the goal): {100 * sub['route_covered_best_mean']:.0f}% of the route covered at "
+        f"best on average; {sub['steps_to_go_final_mean']:.1f} steps to go at the end, {sub['steps_to_go_best_mean']:.1f} "
+        "at best. Trajectories: `episodes.npz`."
         "\n\n**Conclusion:** (to fill in)\n")
     print(f"wall pushing: {100 * sub['wall_push_rate']:.1f}% of steps before success; tracking: warm start "
           f"{a.warm_from_top}, λ = {a.track}, goal pull {'off' if a.no_goal_pull else 'on'} while the top level is active",
           flush=True)
+    print(f"progress: route covered at best {100 * sub['route_covered_best_mean']:.0f}% on average; steps to go at the "
+          f"end {sub['steps_to_go_final_mean']:.1f}, at best {sub['steps_to_go_best_mean']:.1f}", flush=True)
     print(f"hier success {row['success']:.3f}  final {row['final_dist']:.3f}  by true steps {by}  "
           f"subgoals: {sub['subgoal_dist_steps']:.1f} steps away, {100 * sub['subgoal_in_wall']:.1f}% in walls "
           f"(confident half {100 * sub['subgoal_in_wall_low_var']:.1f}%, doubtful half "
