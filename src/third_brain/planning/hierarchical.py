@@ -7,6 +7,10 @@ Every top-level plan (each `hi_every` low-level plans):
        that make the top model hallucinate: ID-WM's guard against exploitation).
     2. Subgoal = the predicted latent after jump `subgoal_index` + 1 (HWM: the first jump).
        If the goal is already within `near_goal` steps (head distance), the subgoal is the goal itself.
+       conf_weight: the subgoal term is weighted by the top level's confidence in that jump,
+       w_sub = 2 v_ref / (v_ref + v), v = predicted variance (mean of exp(log σ²)) over its `var_topk` most
+       uncertain patches: 1 for a typical subgoal, → 2 if confident, → 0 if doubtful (the goal term takes over).
+       Inverse-variance weighting, as in a Kalman update; both terms are in steps.
 Every low-level plan (each `replan_every` env steps):
     3. CEM over primitive actions, rolled out by the grid world model; cost = step_cost(d to subgoal)
        + w_goal · step_cost(d to goal).
@@ -42,6 +46,9 @@ class HierConfig:
     code_alpha: float = 1.0
     near_goal: float = 12.0  # head distance (steps) below which the subgoal is the goal (top level bypassed)
     subgoal_index: int = 0
+    conf_weight: bool = False
+    var_ref: float = 1.0  # typical v on real action chunks (scripts/hier_planning.py estimates it)
+    var_topk: int = 4
 
 
 class HierSuite:
@@ -82,7 +89,7 @@ class HierSuite:
         def lo_cost(latents, actions, goal):
             h = nnx.merge(g_head, goal["head"])
             e = h(latents)  # (H, m)
-            return (step_cost(h.distance(e, goal["phi_sub"])) +
+            return (goal["w_sub"] * step_cost(h.distance(e, goal["phi_sub"])) +
                     cfg.w_goal * step_cost(h.distance(e, goal["phi"])))
 
         def hi_cost(latents, codes, goal):
@@ -106,13 +113,13 @@ class HierSuite:
                 return (env_state, encode(s_wm, obs)), (env_state.agent_pos, info["success"])
 
             def lo_block(carry, key):
-                env_state, z, lo_plan, phi_sub = carry
+                env_state, z, lo_plan, phi_sub, w_sub = carry
                 k_plan, k_steps = jax.random.split(key)
-                goal = {"phi_sub": phi_sub, "phi": phi_goal, "head": s_head}
+                goal = {"phi_sub": phi_sub, "phi": phi_goal, "head": s_head, "w_sub": w_sub}
                 actions, _ = cem_plan(k_plan, cfg.lo, lo_rollout, lo_cost, models, z, goal, lo_plan)  # (H_lo, A)
                 (env_state, z), out = jax.lax.scan(act, (env_state, z), (actions[:k], jax.random.split(k_steps, k)))
                 lo_plan = jnp.concatenate([actions[k:], jnp.zeros_like(actions[:k])])
-                return (env_state, z, lo_plan, phi_sub), out
+                return (env_state, z, lo_plan, phi_sub, w_sub), out
 
             def hi_block(carry, key):
                 env_state, z, lo_plan, hi_plan = carry
@@ -121,24 +128,32 @@ class HierSuite:
                                     hi_plan)  # (H_hi, m)
                 traj = hi_rollout(models, z, codes)  # (H_hi, P·D)
                 sub = traj[cfg.subgoal_index]
+                top_m = nnx.merge(g_top, s_top)
+                z_prev = z if cfg.subgoal_index == 0 else traj[cfg.subgoal_index - 1].reshape(z.shape)
+                _, lv = top_m(z_prev, codes[cfg.subgoal_index])  # (P, D)
+                v = jnp.mean(jax.lax.top_k(jnp.exp(lv).mean(-1), cfg.var_topk)[0])  # most uncertain patches
                 d_now = nnx.merge(g_head, s_head).distance(embed(s_head, z.reshape(-1)), phi_goal)
                 bypass = d_now < cfg.near_goal
                 phi_sub = jnp.where(bypass, phi_goal, embed(s_head, sub))
-                (env_state, z, lo_plan, _), (pos, succ) = jax.lax.scan(
-                    lo_block, (env_state, z, lo_plan, phi_sub), jax.random.split(k_lo, cfg.hi_every))
+                w_sub = (2 * cfg.var_ref / (cfg.var_ref + v)) if cfg.conf_weight else jnp.float32(1.0)
+                w_sub = jnp.where(bypass, 1.0, w_sub)
+                (env_state, z, lo_plan, _, _), (pos, succ) = jax.lax.scan(
+                    lo_block, (env_state, z, lo_plan, phi_sub, w_sub), jax.random.split(k_lo, cfg.hi_every))
                 s = self.hi_shift
                 hi_plan = jnp.concatenate([codes[s:], jnp.zeros_like(codes[:s])]) if s else codes
-                return (env_state, z, lo_plan, hi_plan), (pos.reshape(-1, 2), succ.reshape(-1), sub, bypass, d_now)
+                return (env_state, z, lo_plan, hi_plan), (pos.reshape(-1, 2), succ.reshape(-1), sub, bypass, d_now, v,
+                                                          w_sub)
 
             lo0 = jnp.zeros((cfg.lo.horizon, cfg.lo.action_dim))
             hi0 = jnp.zeros((cfg.hi.horizon, cfg.hi.action_dim))
             start_pos = env_state.agent_pos
-            (_, _, _, _), (pos, succ, subs, bypass, d_now) = jax.lax.scan(
+            (_, _, _, _), (pos, succ, subs, bypass, d_now, sub_var, w_subs) = jax.lax.scan(
                 hi_block, (env_state, z, lo0, hi0), jax.random.split(k_loop, self.n_hi))
             return {"pos": jnp.concatenate([start_pos[None], pos.reshape(-1, 2)]),  # (T+1, 2)
                     "goal": env_state.goal_pos, "success": succ.reshape(-1),  # (T,)
                     "start_dist": jnp.linalg.norm(start_pos - env_state.goal_pos), "walls": env_state.walls,
-                    "subgoals": subs, "bypass": bypass, "head_dist": d_now}  # (n_hi, P·D), (n_hi,), (n_hi,)
+                    "subgoals": subs, "bypass": bypass, "head_dist": d_now,  # (n_hi, P·D), (n_hi,), (n_hi,)
+                    "sub_var": sub_var, "w_sub": w_subs}  # (n_hi,), (n_hi,)
 
         self._episodes = jax.jit(lambda keys, a, b, c: jax.vmap(lambda kk: episode(kk, a, b, c))(keys))
 

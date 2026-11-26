@@ -73,6 +73,14 @@ def test_hier_suite_runs_and_is_deterministic():
     o = suite.run_keys(keys)
     assert o["pos"].shape == (2, 9, 2) and o["success"].shape == (2, 8)
     assert o["subgoals"].shape == (2, 2, 64 * 4) and o["bypass"].shape == (2, 2)
+    assert o["sub_var"].shape == (2, 2) and o["w_sub"].shape == (2, 2)
+    assert np.allclose(np.asarray(o["w_sub"]), 1.0)  # confidence weighting off
+    import dataclasses
+    oc = HierSuite(wm, _top(), Head(), params, dataclasses.replace(cfg, conf_weight=True, var_ref=1.0),
+                   episode_len=8).run_keys(keys)
+    w, v, byp = (np.asarray(oc[k]) for k in ("w_sub", "sub_var", "bypass"))
+    np.testing.assert_allclose(w[~byp], (2 / (1 + v))[~byp], rtol=1e-5)
+    assert ((w > 0) & (w < 2)).all()
     o2 = suite.run_keys(keys)
     np.testing.assert_array_equal(np.asarray(o["pos"]), np.asarray(o2["pos"]))
     for i in range(2):  # same episodes as PlanningSuite: reset from the first half of the key

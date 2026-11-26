@@ -58,6 +58,9 @@ class Args:
     hi_init_std: float = 1.0
     near_goal: float = 12.0
     subgoal_index: int = 0
+    conf_weight: bool = False  # weight the subgoal by the top level's confidence (1/σ²-style, see HierConfig)
+    var_ref: float | None = None  # None: median v on real action chunks of held-out mazes (estimated here)
+    var_topk: int = 4
     n_samples: int = 256
     n_elites: int = 32
     n_iters: int = 5
@@ -80,6 +83,20 @@ def load_head(folder: pathlib.Path, P: int, D: int):
     _, abstract = nnx.split(head)
     nnx.update(head, ocp.StandardCheckpointer().restore((folder / "head").resolve(), abstract))
     return head
+
+
+def estimate_var_ref(wm, top, params, topk: int, n: int = 16, key=jax.random.key(777)) -> float:
+    """Median of v (the planner's subgoal-confidence statistic) on real action chunks of held-out mazes."""
+    from third_brain.data import default_policy, rollout_batch
+    T = top.stride
+    obs, act, _ = rollout_batch(key, params, default_policy(params), T, n)
+    enc = nnx.jit(lambda e, x: e(x.astype(jnp.float32) / 255.0))
+    z0 = jnp.stack([enc(wm.encoder, obs[i, 0]) for i in range(n)])  # (n, P, D)
+
+    def v_of(t, zz, aa):
+        _, lv = t(zz, t.encode(aa))
+        return jnp.mean(jax.lax.top_k(jnp.exp(lv).mean(-1), topk)[0], -1)
+    return float(np.median(np.asarray(nnx.jit(v_of)(top, z0, act))))
 
 
 def mcnemar(x, y):
@@ -111,7 +128,10 @@ def main(a: Args) -> pathlib.Path:
                      n_iters=a.n_iters, action_low=-a.code_bound, action_high=a.code_bound, init_std=a.hi_init_std,
                      noise_corr=0.0),
         replan_every=a.replan_every, hi_every=a.hi_every, w_goal=a.w_goal, code_tau=a.code_tau,
-        code_alpha=a.code_alpha, near_goal=a.near_goal, subgoal_index=a.subgoal_index)
+        code_alpha=a.code_alpha, near_goal=a.near_goal, subgoal_index=a.subgoal_index, conf_weight=a.conf_weight,
+        var_ref=(a.var_ref if a.var_ref is not None else estimate_var_ref(wm, top, p_test, a.var_topk)),
+        var_topk=a.var_topk)
+    print(f"subgoal confidence: {'on' if a.conf_weight else 'off'}, v_ref = {cfg.var_ref:.4g}", flush=True)
     suite = HierSuite(wm, top, head, p_test, cfg, episode_len=a.episode_len)
     keys = gp.episode_keys(types.SimpleNamespace(seed=a.seed, episodes=a.episodes, group=a.group))
     chunks, t0 = [], time.perf_counter()
@@ -143,7 +163,12 @@ def main(a: Args) -> pathlib.Path:
     idx = np.minimum(np.arange(sub_pos.shape[1]) * per, o["success"].shape[1] - 1)
     reached_before = succ_cum[:, idx]
     use = active & ~reached_before
+    v_use = o["sub_var"][use]
+    hi_v = v_use > np.median(v_use)
     sub = {"subgoal_dist_steps": float(np.linalg.norm(sub_pos - agent_at_plan, axis=-1)[use].mean() / step_len),
+           "subgoal_in_wall_low_var": float(in_wall[use][~hi_v].mean()),
+           "subgoal_in_wall_high_var": float(in_wall[use][hi_v].mean()),
+           "w_sub_mean": float(o["w_sub"][use].mean()), "var_ref": cfg.var_ref,
            "subgoal_in_wall": float(in_wall[use].mean()), "bypass_rate": float(o["bypass"][~reached_before].mean()),
            **pst}
     row = {"kind": "plan", "mode": "hier", "H_lo": a.lo_horizon, "H_hi": a.hi_horizon, "stride": top.stride,
@@ -171,10 +196,14 @@ def main(a: Args) -> pathlib.Path:
         f"| success | final distance | goals 0–16 | 16–32 | 32–48 |\n|---|---|---|---|---|\n| {row['success']:.3f} | "
         f"{row['final_dist']:.3f} | {by.get('0-16')} | {by.get('16-32')} | {by.get('32-48')} |" + paired +
         f"\n\nSubgoals (decoded by the patch probe, evaluation only): {sub['subgoal_dist_steps']:.1f} steps from the "
-        f"agent on average, {100 * sub['subgoal_in_wall']:.1f}% inside a wall; top level bypassed (goal near) in "
+        f"agent on average, {100 * sub['subgoal_in_wall']:.1f}% inside a wall ({100 * sub['subgoal_in_wall_low_var']:.1f}% of "
+        f"the more confident half, {100 * sub['subgoal_in_wall_high_var']:.1f}% of the less confident half; confidence "
+        f"weighting {'on' if a.conf_weight else 'off'}, mean w_sub {sub['w_sub_mean']:.2f}); top level bypassed (goal near) in "
         f"{100 * sub['bypass_rate']:.0f}% of top-level plans.\n\n**Conclusion:** (to fill in)\n")
     print(f"hier success {row['success']:.3f}  final {row['final_dist']:.3f}  by true steps {by}  "
-          f"subgoals: {sub['subgoal_dist_steps']:.1f} steps away, {100 * sub['subgoal_in_wall']:.1f}% in walls, bypass "
+          f"subgoals: {sub['subgoal_dist_steps']:.1f} steps away, {100 * sub['subgoal_in_wall']:.1f}% in walls "
+          f"(confident half {100 * sub['subgoal_in_wall_low_var']:.1f}%, doubtful half "
+          f"{100 * sub['subgoal_in_wall_high_var']:.1f}%), mean w_sub {sub['w_sub_mean']:.2f}, bypass "
           f"{100 * sub['bypass_rate']:.0f}%", flush=True)
     if pv:
         print(f"paired vs flat {pv['flat_success']:.3f}: only flat {pv['only_flat']}, only hier {pv['only_hier']}, "
