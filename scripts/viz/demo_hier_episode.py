@@ -69,6 +69,8 @@ class Args:
     goal_mode: str = "any"
     maze_seed: int = 1
     fps: int = 8
+    routes: bool = True  # False (--no-routes): run the planner unchanged (exact replay) and draw path + subgoals only;
+    # recording the imagined routes changes the compiled program, and closed-loop planning amplifies the rounding
     out: pathlib.Path = pathlib.Path("experiments/2026-11-26-demo-hier-stress")
 
 
@@ -91,7 +93,7 @@ def main(a: Args) -> None:
                      replan_every=a.replan_every, hi_every=a.hi_every, w_goal=a.w_goal, near_goal=a.near_goal,
                      conf_weight=a.conf_weight,
                      var_ref=a.var_ref if a.var_ref is not None else hp.estimate_var_ref(wm, top, p_test, a.var_topk),
-                     var_topk=a.var_topk, record=True)
+                     var_topk=a.var_topk, record=a.routes)
     suite = HierSuite(wm, top, head, p_test, cfg, episode_len=a.episode_len)
     keys = gp.episode_keys(types.SimpleNamespace(seed=a.seed, episodes=a.episodes, group=a.group,
                                                  goal_steps=a.goal_steps), p_test)
@@ -112,15 +114,19 @@ def main(a: Args) -> None:
     probe, _ = gp.fit_position_probe(wm, p_train, p_test, types.SimpleNamespace(probe_episodes=48, probe_steps=3000,
                                                                                  head_seed=0))
     dec = jax.jit(lambda x: decode_patch_positions(x, probe))
-    hi_pos = np.asarray(dec(jnp.asarray(o["hi_route"])))  # (n_hi, H_hi, 2)
-    lo_pos = np.asarray(dec(jnp.asarray(o["lo_route"])))  # (n_hi, hi_every, H_lo, 2)
+    sub_pos = np.asarray(dec(jnp.asarray(o["subgoals"])))  # (n_hi, 2)
+    if a.routes:
+        hi_pos = np.asarray(dec(jnp.asarray(o["hi_route"])))  # (n_hi, H_hi, 2)
+        lo_pos = np.asarray(dec(jnp.asarray(o["lo_route"])))  # (n_hi, hi_every, H_lo, 2)
     per_hi, per_lo = a.replan_every * a.hi_every, a.replan_every
     path, goal, walls = o["pos"], o["goal"], active(o["walls"])
 
     fig, ax = plt.subplots(figsize=(5.6, 6.0), dpi=100)
-    fig.text(0.5, 0.015, "★ goal · blue: path · red dashes: low level's imagined route\npurple: top level's imagined "
-             "jumps (8 steps each) · ◆ current subgoal (hollow: top level off, goal near)", ha="center", fontsize=7.5,
-             color="#444")
+    legend = ("★ goal · blue: path · red dashes: low level's imagined route\npurple: top level's imagined jumps (8 steps "
+              "each) · ◆ current subgoal (hollow: top level off, goal near)" if a.routes else
+              "★ goal · blue: path · ◆ current subgoal (hollow: top level off, goal near)\nfaded ◆: earlier subgoals · "
+              "exact replay of the planning run (imagined routes not recorded)")
+    fig.text(0.5, 0.015, legend, ha="center", fontsize=7.5, color="#444")
     n_frames = T_end + 3 * a.fps
 
     def frame(t):
@@ -134,12 +140,15 @@ def main(a: Args) -> None:
         if t < T_end:
             i, j = te // per_hi, (te % per_hi) // per_lo
             t_hi, t_lo = i * per_hi, i * per_hi + j * per_lo
-            hr = np.concatenate([path[t_hi][None], hi_pos[i]])
-            ax.plot(hr[:, 0], hr[:, 1], color=PURPLE, lw=1.6, alpha=0.8, marker="o", ms=4, zorder=4)
-            lr = np.concatenate([path[t_lo][None], lo_pos[i, j]])
-            ax.plot(lr[:, 0], lr[:, 1], color=RED, lw=2.2, ls=(0, (2, 1.5)), zorder=5)
+            if a.routes:
+                hr = np.concatenate([path[t_hi][None], hi_pos[i]])
+                ax.plot(hr[:, 0], hr[:, 1], color=PURPLE, lw=1.6, alpha=0.8, marker="o", ms=4, zorder=4)
+                lr = np.concatenate([path[t_lo][None], lo_pos[i, j]])
+                ax.plot(lr[:, 0], lr[:, 1], color=RED, lw=2.2, ls=(0, (2, 1.5)), zorder=5)
+            else:  # earlier subgoals, faded
+                ax.plot(sub_pos[:i, 0], sub_pos[:i, 1], ls="none", marker="D", ms=5, color=PURPLE, alpha=0.25, zorder=4)
             byp = bool(o["bypass"][i])
-            ax.plot(*hi_pos[i, 0], marker="D", ms=10, mfc="none" if byp else PURPLE, mec=PURPLE, mew=2, zorder=6)
+            ax.plot(*sub_pos[i], marker="D", ms=10, mfc="none" if byp else PURPLE, mec=PURPLE, mew=2, zorder=6)
             status = f"step {t}" + (" · top level off (goal near)" if byp else f" · subgoal weight {o['w_sub'][i]:.2f}")
         else:
             status = f"reached in {T_end} steps ✓" if reached else f"not reached in {T_end} steps ✗"
@@ -152,7 +161,7 @@ def main(a: Args) -> None:
         ax.set_yticks([])
 
     fig.subplots_adjust(left=0.03, right=0.97, top=0.9, bottom=0.08)
-    name = f"hier_episode{a.index}"
+    name = f"hier_episode{a.index}" + ("" if a.routes else "_exact")
     FuncAnimation(fig, frame, frames=n_frames).save(a.out / f"{name}.gif", writer=PillowWriter(fps=a.fps))
     frame(n_frames - 1)
     fig.savefig(a.out / f"{name}.png", dpi=100)
