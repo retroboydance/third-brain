@@ -46,7 +46,8 @@ class Args:
     run: tyro.conf.Positional[pathlib.Path]  # grid world model (low level)
     top: pathlib.Path  # scripts/hier_train.py output
     head: pathlib.Path  # grid-planning folder with the distance head (as grid_planning --head)
-    compare: pathlib.Path | None = None  # flat grid-planning folder to pair with (mode 'distance', same H)
+    compare: pathlib.Path | None = None  # flat grid-planning folder to pair with (mode 'distance', H = --compare-h)
+    compare_h: int | None = None  # flat run's horizon to pair with (default: --lo-horizon)
     lo_horizon: int = 16
     hi_horizon: int = 4
     replan_every: int = 4
@@ -177,12 +178,12 @@ def main(a: Args) -> pathlib.Path:
            "seconds": time.perf_counter() - t0}
     if a.compare is not None:
         flat = [json.loads(line) for line in (a.compare / "metrics.jsonl").read_text().splitlines()]
-        flat = [f for f in flat if f.get("kind") == "plan" and f.get("mode") == "distance" and f["H"] == a.lo_horizon]
+        flat = [f for f in flat if f.get("kind") == "plan" and f.get("mode") == "distance" and f["H"] == (a.compare_h or a.lo_horizon)]
         if flat and "reached" in flat[0] and len(flat[0]["reached"]) == len(row["reached"]):
             row["paired_vs_flat"] = {"flat_success": flat[0]["success"], **mcnemar(flat[0]["reached"], row["reached"])}
     (out / "metrics.jsonl").write_text(json.dumps(row) + "\n")
     pv = row.get("paired_vs_flat")
-    paired = (f"\n\nPaired with the flat planner (`{a.compare}`, distance mode, H = {a.lo_horizon}): flat "
+    paired = (f"\n\nPaired with the flat planner (`{a.compare}`, distance mode, H = {a.compare_h or a.lo_horizon}): flat "
               f"{pv['flat_success']:.3f}; only flat {pv['only_flat']}, only hierarchy {pv['only_hier']}, exact McNemar "
               f"p = {pv['p']:.3g}." if pv else "")
     (out / "README.md").write_text(
