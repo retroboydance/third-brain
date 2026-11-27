@@ -82,6 +82,8 @@ class Args:
     prop_consist: float = 1.0  # head_arch="prop": weight pulling each frame's step costs to its maze's mean
     prop_locate: float = 1.0  # head_arch="prop": weight of the locator hint (the agent = what differs from the maze mean)
     prop_all: float = 0.0  # head_arch="prop": also push apart ALL patch pairs of each maze metric (walls -> costlier than any detour)
+    prop_consist_log: bool = False  # head_arch="prop": consistency on log costs (relative), so it doesn't brake big wall costs
+    imag_real_edges: bool = True  # the 'imagined ≈ real' edges (k-step imagination vs the real frame); off: only imagined steps
     cache_episodes: int = 0  # > 0: encode this many training episodes once and sample from them (no rendering per step)
     check_every: int = 0  # > 0: run the whole-maze head test every this many steps (logged)
     # Stitching (docs: theory-notes §11, QRL): episodes in groups of stitch_k per maze, "push apart" pairs drawn
@@ -342,6 +344,8 @@ def train_head(wm, params, args: Args, log, p_check=None):
             a_list += [zi[:, :-1].reshape(B * K, -1), zi[:, 1:].reshape(B * K, -1)]  # imagined steps
             g_e += [jnp.repeat(jnp.arange(B) // GS, K)] * 2
             b_list += [zi[:, 1:].reshape(B * K, -1), zr[:, 1:].reshape(B * K, -1)]  # ... and imagined ≈ real
+            if not args.imag_real_edges:  # static: drop "imagined ≈ real" (drifted imagination can cross a wall)
+                a_list, b_list, g_e = a_list[:-1], b_list[:-1], g_e[:-1]
             r = jax.random.randint(k_r, (B, K + 1), 0, T + 1)  # random real frames of the same episode
             pa.append(zi.reshape(B * (K + 1), -1))
             pb.append(z[jnp.arange(B)[:, None], r].reshape(B * (K + 1), -1))
@@ -365,7 +369,11 @@ def train_head(wm, params, args: Args, log, p_check=None):
             locate = -jnp.mean(jnp.sum(target * jnp.log(h.locate(e_all) + 1e-9), -1))
             c = c.reshape(B // GS, GS * (T + 1), *c.shape[1:])
             c_maze = c.mean(1)  # (B/GS, 4, g, g)
-            consist = jnp.mean((c - c_maze[:, None]) ** 2)
+            if args.prop_consist_log:  # static: relative wobble, so large (wall) costs aren't penalised for their size
+                lc = jnp.log(c)
+                consist = jnp.mean((lc - lc.mean(1, keepdims=True)) ** 2)
+            else:
+                consist = jnp.mean((c - c_maze[:, None]) ** 2)
             m = h.metric(c_maze)  # (B/GS, P, P)
             ge, gp = jnp.concatenate(g_e), jnp.concatenate(g_p)
             d_edge = h.distance_from_metric(m[ge], emb(h, e_a), emb(h, e_b))

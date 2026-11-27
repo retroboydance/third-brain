@@ -480,3 +480,28 @@ Greedy descent fails more often because the head is blind inside a patch (see th
 - *Leak:* mass on wall-blocked neighbour patches has median 0.000 and p90 0.009; 1% of frames exceed 0.05. **There is no leak**, so the edge penalty cannot be what caps the wall costs.
 - *Hop costs:* open hops have median cost 1.40 (p90 2.57). Wall-blocked hops have median 3.99 (p90 7.13, max 12.5).
 - *So:* walls are priced at about 3 open hops, cheaper than any long detour. That fits the "priced up to the detours the sampled pairs need" mechanism above, and is what `--prop-all` targets. Note: image row 0 is the top (y up), so patch = (7 − ⌊8y⌋)·8 + ⌊8x⌋.
+
+**`--prop-all` result** (experiments/2026-11-26-grid-planning-8, 20k steps):
+
+| true steps | 0–4 | 4–8 | 8–12 | 12–16 | 16–20 | 20–24 | 24–28 | 28–32 | 32–40 | 40–48 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| head d | 0.7 | 2.9 | 5.9 | 7.4 | 9.5 | 11.6 | 13.8 | 16.2 | 14.0 | 10.1 |
+
+- ρ: 0.87 within 0–16 steps and 0.65 at 16+. Whole-maze ρ 0.93, greedy descent 0.20.
+- Wall-blocked hops: median cost 5.2 (was 4.0), p90 10.4. Open hops: median 1.44.
+- Far pairs still follow the straight line (ρ 0.90 with straight-line distance, −0.06 with route length).
+- **Small gain; walls still priced, not blocked.**
+
+At the end of training μ = 1342 and consist = 0.64 (raw costs).
+
+**Which edges break "≤ 1"?** (scripts/diag/prop_edges.py, training mazes)
+
+| edge type | share > 1 | max | head treats as a wall crossing |
+|---|---|---|---|
+| real one-step | 4.1% | 2.0 | 0 |
+| imagined one-step | 4.8% | 2.45 | 0 |
+| imagined ≈ real | 5.4% | 3.99 | 0.1% |
+
+The violations are mostly sub-patch blur, which no patch-level map can remove, so μ keeps climbing. At that μ, the rare imagined ≈ real wall crossings, and the raw-cost consistency term (which grows with the cost's size), plausibly hold wall costs down.
+
+Next test: `--prop-consist-log --no-imag-real-edges` together with `--prop-all`.
